@@ -631,9 +631,13 @@ func TestConformanceVideo(t *testing.T) {
 }
 
 func BenchmarkDecodeVideo(b *testing.B) {
-	var path string
+	path := os.Getenv("BENCH_IVF")
 
 	for _, dir := range strings.Split(os.Getenv("CONFORMANCE_DIR"), ":") {
+		if path != "" {
+			break
+		}
+
 		names, _ := filepath.Glob(filepath.Join(dir, "VP8-TEST-VECTORS", "*", "*-001.ivf"))
 		if len(names) > 0 {
 			path = names[0]
@@ -643,7 +647,7 @@ func BenchmarkDecodeVideo(b *testing.B) {
 	}
 
 	if path == "" {
-		b.Skip("no VP8-TEST-VECTORS in CONFORMANCE_DIR")
+		b.Skip("no BENCH_IVF, and no VP8-TEST-VECTORS in CONFORMANCE_DIR")
 	}
 
 	data, err := os.ReadFile(path)

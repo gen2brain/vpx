@@ -130,9 +130,7 @@ func (p *predictor) bilinearPredict(off, x, y, w, h int, dst []byte, dOff, dStri
 
 func (p *predictor) predict(off, x, y, w, h int, dst []byte, dOff, dStride int) {
 	if x == 0 && y == 0 {
-		for j := range h {
-			copy(dst[dOff+j*dStride:dOff+j*dStride+w], p.src[off+j*p.stride:off+j*p.stride+w])
-		}
+		copyBlock(dst[dOff:], dStride, p.src[off:], p.stride, w, h)
 
 		return
 	}
@@ -264,4 +262,25 @@ func average4(sum, mask int) int16 {
 	}
 
 	return int16(sum / 8 & mask)
+}
+
+func copyBlock(dst []byte, dStride int, src []byte, sStride, w, h int) {
+	switch w {
+	case 16:
+		for j := range h {
+			*(*[16]byte)(dst[j*dStride:]) = *(*[16]byte)(src[j*sStride:])
+		}
+	case 8:
+		for j := range h {
+			*(*[8]byte)(dst[j*dStride:]) = *(*[8]byte)(src[j*sStride:])
+		}
+	case 4:
+		for j := range h {
+			*(*[4]byte)(dst[j*dStride:]) = *(*[4]byte)(src[j*sStride:])
+		}
+	default:
+		for j := range h {
+			copy(dst[j*dStride:j*dStride+w], src[j*sStride:j*sStride+w])
+		}
+	}
 }
