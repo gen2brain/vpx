@@ -102,8 +102,8 @@ type Decoder struct {
 	// [runtime.GOMAXPROCS], one is serial.
 	Threads int
 
-	frames    [numFrameBuffers]frameBuffer
-	refCnt    [numFrameBuffers]int
+	frames    []frameBuffer
+	refCnt    []int
 	lastIdx   int
 	goldenIdx int
 	altIdx    int
@@ -132,6 +132,11 @@ type Decoder struct {
 	intraT     []uint8
 	intraL     [4]uint8
 	topSamples []topSample
+
+	waitRefs  bool
+	prevParse *progress
+	parsed    *progress
+	extended  int
 
 	pipe  *pipeline
 	yuv   [yuvSize]uint8

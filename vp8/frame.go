@@ -25,12 +25,15 @@ func (d *Decoder) allocFrames() {
 	if d.allocW != d.hdr.Width || d.allocH != d.hdr.Height {
 		d.allocW, d.allocH = d.hdr.Width, d.hdr.Height
 
+		d.ensureBuffers()
+
 		for i := range d.frames {
 			d.frames[i].pic = Picture{}
+			d.refCnt[i] = 0
 		}
 
 		d.lastIdx, d.goldenIdx, d.altIdx = 0, 1, 2
-		d.refCnt = [numFrameBuffers]int{1, 1, 1, 0}
+		d.refCnt[0], d.refCnt[1], d.refCnt[2] = 1, 1, 1
 
 		n := (d.mbW + 1) * (d.mbH + 1)
 
@@ -163,6 +166,10 @@ func (d *Decoder) loadNeighbours(mbX, mbY int) {
 }
 
 func (d *Decoder) reconstruct(m *mbData, mbX, mbY int) {
+	if d.waitRefs && m.inter() {
+		d.waitReference(m, mbX, mbY)
+	}
+
 	d.loadNeighbours(mbX, mbY)
 	d.reconstructMB(m, mbX, mbY)
 }
@@ -266,6 +273,7 @@ func (d *Decoder) decodeFrame() error {
 	for mbY := range d.mbH {
 		br := &d.parts[mbY&(d.numParts-1)]
 
+		d.startParse(mbY)
 		d.initScanline()
 		d.initRowContext(mbY)
 
@@ -293,12 +301,16 @@ func (d *Decoder) decodeFrame() error {
 			return ErrInvalid
 		}
 
+		d.endParse(mbY)
+
 		if d.filterType > 0 {
 			d.filterRow(d.fInfoRow, mbY)
 		}
+
+		d.publishRow(mbY)
 	}
 
-	d.frames[d.newIdx].extend(d.mbW, d.mbH)
+	d.finishFrame()
 
 	return nil
 }

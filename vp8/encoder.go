@@ -886,7 +886,9 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 
 	if key {
 		e.rec.lastIdx, e.rec.goldenIdx, e.rec.altIdx = 0, 0, 0
-		e.rec.refCnt = [numFrameBuffers]int{1, 0, 0, 0}
+		e.rec.ensureBuffers()
+		clear(e.rec.refCnt)
+		e.rec.refCnt[0] = 1
 	}
 
 	e.setup(o)

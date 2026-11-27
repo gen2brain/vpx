@@ -92,6 +92,7 @@ func (d *Decoder) parseRows(p *pipeline) {
 
 		br := &d.parts[mbY&(d.numParts-1)]
 
+		d.startParse(mbY)
 		d.initScanline()
 
 		for mbX := range d.mbW {
@@ -121,6 +122,8 @@ func (d *Decoder) parseRows(p *pipeline) {
 
 			return
 		}
+
+		d.endParse(mbY)
 
 		p.rec <- rowMsg{row: mbY, slot: slot}
 	}
@@ -169,6 +172,8 @@ func (d *Decoder) decodeFramePipelined() error {
 			d.filterRow(p.flags[msg.slot], msg.row)
 		}
 
+		d.publishRow(msg.row)
+
 		p.free <- msg.slot
 	}
 
@@ -178,7 +183,7 @@ func (d *Decoder) decodeFramePipelined() error {
 		return p.err
 	}
 
-	d.frames[d.newIdx].extend(d.mbW, d.mbH)
+	d.finishFrame()
 
 	return nil
 }
@@ -321,4 +326,91 @@ func (e *Encoder) encodeRows() {
 	p.wg.Wait()
 
 	e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
+}
+
+func (d *Decoder) startParse(mbY int) {
+	if d.prevParse != nil {
+		d.prevParse.wait(mbY + 1)
+	}
+}
+
+func (d *Decoder) endParse(mbY int) {
+	if d.parsed != nil {
+		d.parsed.set(mbY + 1)
+	}
+}
+
+func (d *Decoder) publishRow(mbY int) {
+	f := &d.frames[d.newIdx]
+	if f.prog == nil || mbY == d.mbH-1 {
+		return
+	}
+
+	final := 16*mbY + 16
+	if d.filterType > 0 {
+		final -= 6
+	}
+
+	f.extendRows(d.mbW, d.extended, final)
+	d.extended = final
+	f.prog.set(final)
+}
+
+func (d *Decoder) finishFrame() {
+	f := &d.frames[d.newIdx]
+
+	if f.prog == nil {
+		f.extend(d.mbW, d.mbH)
+
+		return
+	}
+
+	f.extendRows(d.mbW, d.extended, d.mbH*16)
+	f.extendEnd(d.mbH)
+	d.extended = d.mbH * 16
+	f.prog.set(progressDone)
+}
+
+func (d *Decoder) waitReference(m *mbData, mbX, mbY int) {
+	ref := d.reference(m.refFrame)
+	if ref.prog == nil {
+		return
+	}
+
+	mode := d.modeAt(mbX, mbY)
+	b := d.mbBounds(mbX, mbY)
+
+	var luma, chroma int
+
+	if m.mode == mvSplit {
+		low := int(mode.subMV[0].row)
+		for _, v := range mode.subMV {
+			low = max(low, int(v.row))
+		}
+
+		v := mv{row: int16(low)}
+		c := mv{row: average4(4*low, d.fullPixel)}
+
+		if m.needClamp {
+			v = b.clampToBorder(v, 0)
+			c = b.clampToBorder(c, 1)
+		}
+
+		luma, chroma = int(v.row), int(c.row)
+	} else {
+		v := mode.mv
+		if m.needClamp {
+			v = b.clampToBorder(v, 0)
+		}
+
+		luma, chroma = int(v.row), int(d.chromaMV(v).row)
+	}
+
+	need := max(16*mbY+19+luma>>3, 2*(8*mbY+11+chroma>>3))
+
+	if need > 16*d.mbH-6 {
+		need = progressDone
+	}
+
+	ref.prog.wait(need)
 }

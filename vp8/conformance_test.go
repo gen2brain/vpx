@@ -663,6 +663,35 @@ func BenchmarkDecodeVideo(b *testing.B) {
 	b.SetBytes(int64(len(data)))
 	b.ReportAllocs()
 
+	b.Run("frames", func(b *testing.B) {
+		b.SetBytes(int64(len(data)))
+		b.ReportAllocs()
+
+		for b.Loop() {
+			var v Video
+
+			for _, frame := range frames {
+				list, err := v.Decode(frame)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				for _, f := range list {
+					f.Release()
+				}
+			}
+
+			list, err := v.Flush()
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			for _, f := range list {
+				f.Release()
+			}
+		}
+	})
+
 	for _, n := range []int{1, 0} {
 		name := "threaded"
 		if n == 1 {

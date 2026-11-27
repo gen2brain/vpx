@@ -1,5 +1,10 @@
 package vp8
 
+import (
+	"math"
+	"sync"
+)
+
 const (
 	yBorder         = 32
 	uvBorder        = yBorder / 2
@@ -11,6 +16,43 @@ type frameBuffer struct {
 	y, u, v  []byte
 	yOrigin  int
 	uvOrigin int
+	prog     *progress
+}
+
+const progressDone = math.MaxInt
+
+type progress struct {
+	mu   sync.Mutex
+	cond sync.Cond
+	rows int
+}
+
+func newProgress() *progress {
+	p := &progress{}
+	p.cond.L = &p.mu
+
+	return p
+}
+
+func (p *progress) wait(rows int) {
+	p.mu.Lock()
+
+	for p.rows < rows {
+		p.cond.Wait()
+	}
+
+	p.mu.Unlock()
+}
+
+func (p *progress) set(rows int) {
+	p.mu.Lock()
+
+	if rows > p.rows {
+		p.rows = rows
+		p.cond.Broadcast()
+	}
+
+	p.mu.Unlock()
 }
 
 func (f *frameBuffer) alloc(mbW, mbH, width, height int) {
@@ -63,6 +105,51 @@ func extendPlane(p []byte, origin, stride, w, h, border int) {
 	}
 }
 
+func extendSides(p []byte, origin, stride, w, from, to, border int) {
+	for y := from; y < to; y++ {
+		row := origin + y*stride
+
+		fill(p, row-border, border, p[row])
+		fill(p, row+w, border, p[row+w-1])
+	}
+}
+
+func extendTop(p []byte, origin, stride, border int) {
+	top := origin - border
+	for y := 1; y <= border; y++ {
+		copy(p[top-y*stride:top-y*stride+stride], p[top:top+stride])
+	}
+}
+
+func extendBottom(p []byte, origin, stride, h, border int) {
+	bottom := origin + (h-1)*stride - border
+	for y := 1; y <= border; y++ {
+		copy(p[bottom+y*stride:bottom+y*stride+stride], p[bottom:bottom+stride])
+	}
+}
+
+func (f *frameBuffer) extendRows(mbW, from, to int) {
+	if from >= to {
+		return
+	}
+
+	extendSides(f.y, f.yOrigin, f.pic.YStride, mbW*16, from, to, yBorder)
+	extendSides(f.u, f.uvOrigin, f.pic.UVStride, mbW*8, from/2, to/2, uvBorder)
+	extendSides(f.v, f.uvOrigin, f.pic.UVStride, mbW*8, from/2, to/2, uvBorder)
+
+	if from == 0 {
+		extendTop(f.y, f.yOrigin, f.pic.YStride, yBorder)
+		extendTop(f.u, f.uvOrigin, f.pic.UVStride, uvBorder)
+		extendTop(f.v, f.uvOrigin, f.pic.UVStride, uvBorder)
+	}
+}
+
+func (f *frameBuffer) extendEnd(mbH int) {
+	extendBottom(f.y, f.yOrigin, f.pic.YStride, mbH*16, yBorder)
+	extendBottom(f.u, f.uvOrigin, f.pic.UVStride, mbH*8, uvBorder)
+	extendBottom(f.v, f.uvOrigin, f.pic.UVStride, mbH*8, uvBorder)
+}
+
 func (f *frameBuffer) extend(mbW, mbH int) {
 	extendPlane(f.y, f.yOrigin, f.pic.YStride, mbW*16, mbH*16, yBorder)
 	extendPlane(f.u, f.uvOrigin, f.pic.UVStride, mbW*8, mbH*8, uvBorder)
@@ -76,7 +163,17 @@ func (d *Decoder) freeBuffer() int {
 		}
 	}
 
-	return 0
+	d.frames = append(d.frames, frameBuffer{})
+	d.refCnt = append(d.refCnt, 0)
+
+	return len(d.frames) - 1
+}
+
+func (d *Decoder) ensureBuffers() {
+	for len(d.frames) < numFrameBuffers {
+		d.frames = append(d.frames, frameBuffer{})
+		d.refCnt = append(d.refCnt, 0)
+	}
 }
 
 func (d *Decoder) assignBuffer(slot *int, to int) {
