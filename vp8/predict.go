@@ -55,8 +55,27 @@ func fill(b []byte, off, n int, v uint8) {
 }
 
 func fillBlock(b []byte, off, n int, v uint8) {
-	for y := range n {
-		fill(b, off+y*bps, n, v)
+	x := uint64(v) * 0x0101010101010101
+
+	switch n {
+	case 16:
+		for y := range 16 {
+			r := b[off+y*bps:][:16]
+			binary.LittleEndian.PutUint64(r, x)
+			binary.LittleEndian.PutUint64(r[8:], x)
+		}
+	case 8:
+		for y := range 8 {
+			binary.LittleEndian.PutUint64(b[off+y*bps:], x)
+		}
+	case 4:
+		for y := range 4 {
+			binary.LittleEndian.PutUint32(b[off+y*bps:], uint32(x))
+		}
+	default:
+		for y := range n {
+			fill(b, off+y*bps, n, v)
+		}
 	}
 }
 
