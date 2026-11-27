@@ -68,6 +68,13 @@ func decode(s *source, o Options, all bool) (*WEBP, error) {
 		return nil, ErrUnsupported
 	}
 
+	if all && c.animated() && o.FrameSizeLimit >= 0 {
+		total := uint64(max(o.FrameSizeLimit, DefaultFrameSizeLimit))
+		if uint64(c.width)*uint64(c.height)*uint64(len(c.frames)) > total {
+			return nil, ErrUnsupported
+		}
+	}
+
 	var ret *WEBP
 
 	if c.animated() {

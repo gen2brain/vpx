@@ -276,6 +276,51 @@ func TestFrameSizeLimitOption(t *testing.T) {
 	}
 }
 
+func TestDecodeAllTotalArea(t *testing.T) {
+	data := readFile(t, "anim.webp")
+
+	c, err := parse(memSource(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frames := uint64(len(c.frames))
+
+	bad := bytes.Clone(data)
+	bad[29] ^= 1 << 1
+
+	tall, err := parse(memSource(bad))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if uint64(tall.width)*uint64(tall.height)*frames <= DefaultFrameSizeLimit {
+		t.Fatalf("the corrupted canvas is %dx%d over %d frames, within the limit", tall.width, tall.height, frames)
+	}
+
+	var m0, m1 runtime.MemStats
+
+	runtime.ReadMemStats(&m0)
+
+	if _, err := DecodeAll(bytes.NewReader(bad)); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("DecodeAll of %d frames of a %dx%d canvas: %v", frames, tall.width, tall.height, err)
+	}
+
+	runtime.ReadMemStats(&m1)
+
+	if grown := m1.TotalAlloc - m0.TotalAlloc; grown > 1<<20 {
+		t.Errorf("refusing it allocated %d bytes", grown)
+	}
+
+	if _, err := DecodeAll(bytes.NewReader(data)); err != nil {
+		t.Errorf("the intact animation: %v", err)
+	}
+
+	if _, err := DecodeAll(bytes.NewReader(data), Options{FrameSizeLimit: -1}); err != nil {
+		t.Errorf("the intact animation without a limit: %v", err)
+	}
+}
+
 func riffSize(b []byte, size uint32) []byte {
 	out := bytes.Clone(b)
 	binary.LittleEndian.PutUint32(out[4:8], size)

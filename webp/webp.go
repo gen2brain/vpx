@@ -128,6 +128,8 @@ type Options struct {
 	// hostile header cannot ask for an unbounded allocation. Zero means
 	// [DefaultFrameSizeLimit], and a quarter of it for an animation, which
 	// composites several canvases at once; a negative value removes the limit.
+	// DecodeAll also bounds the frames' total area by the larger of it and
+	// [DefaultFrameSizeLimit].
 	FrameSizeLimit int
 }
 
