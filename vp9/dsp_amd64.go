@@ -43,7 +43,22 @@ func conv8wSSE(dst *uint16, dStride int, src *uint16, sStride, step, w, h int, f
 //go:noescape
 func conv8wAVX2(dst *uint16, dStride int, src *uint16, sStride, step, w, h int, f *int16, maxV int)
 
+//go:noescape
+func tr8x8wSSE(dst *uint16, dStride int, src *uint16, sStride int)
+
+//go:noescape
+func lf4wSSE(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
+
+//go:noescape
+func lf8wSSE(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
+
+//go:noescape
+func lf16wSSE(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
+
 func dspInit() {
+	tr8x8wAsm = tr8x8wSSE
+	lfwAsm = [3]func(p *uint16, s, lim, blim, thr, half, lo, hi, one int){lf4wSSE, lf8wSSE, lf16wSSE}
+
 	conv8wAsm = func(dst []uint16, dOff, dStride int, src []uint16, sOff, sStride, step, w, h int, f *[8]int16, maxV int) {
 		if w >= 16 && cpu.AVX2 {
 			conv8wAVX2(&dst[dOff], dStride, &src[sOff], sStride, step, w, h, &f[0], maxV)

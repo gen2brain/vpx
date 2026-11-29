@@ -66,6 +66,50 @@ func inverseTransform8(coef []int32, s *txScratch, dst []uint8, off, stride, tx 
 	return true
 }
 
+var (
+	tr8x8wAsm func(dst *uint16, dStride int, src *uint16, sStride int)
+	lfwAsm    [3]func(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
+)
+
+func filterRun16(buf []uint16, off, along, s, size, lim, blim, thr, bd int) bool {
+	k := lfwAsm[min(size, 2)]
+	if k == nil {
+		return false
+	}
+	half, lo, hi, one := 0x80<<(bd-8), -(1 << (bd - 1)), 1<<(bd-1)-1, 1<<(bd-8)
+	taps := 4
+	if size == tx16x16 {
+		taps = 8
+	}
+	if along == 1 {
+		if off-taps*s < 0 || off+(taps-1)*s+8 > len(buf) {
+			return false
+		}
+		k(&buf[off], s, lim, blim, thr, half, lo, hi, one)
+
+		return true
+	}
+	if off-taps < 0 || off+7*along+taps > len(buf) {
+		return false
+	}
+	var b [128]uint16
+	tr := tr8x8wAsm
+	if taps == 4 {
+		tr(&b[0], 8, &buf[off-4], along)
+		k(&b[32], 8, lim, blim, thr, half, lo, hi, one)
+		tr(&buf[off-4], along, &b[0], 8)
+
+		return true
+	}
+	tr(&b[0], 8, &buf[off-8], along)
+	tr(&b[64], 8, &buf[off], along)
+	k(&b[64], 8, lim, blim, thr, half, lo, hi, one)
+	tr(&buf[off-8], along, &b[0], 8)
+	tr(&buf[off], along, &b[64], 8)
+
+	return true
+}
+
 var lfAsm [3]func(p *byte, s, lim, blim, thr int)
 
 var conv8wAsm func(dst []uint16, dOff, dStride int, src []uint16, sOff, sStride, step, w, h int, f *[8]int16, maxV int)
