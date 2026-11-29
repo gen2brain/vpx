@@ -17,7 +17,25 @@ func lf16RVV(p *byte, s, lim, blim, thr int)
 //go:noescape
 func tr8x8RVV(dst *byte, dStride int, src *byte, sStride int)
 
+//go:noescape
+func idct8RVV(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func iadst8RVV(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func idct16RVV(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func iadst16RVV(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func idct32RVV(in, out *int32, n int, tmp *int32)
+
 func dspInit() {
+	itxAsm = [3][2]itxKernel{{idct8RVV, iadst8RVV}, {idct16RVV, iadst16RVV}, {idct32RVV, idct32RVV}}
+	itxLanes = 4
+
 	tr8x8Asm = tr8x8RVV
 	lfAsm = [3]func(p *byte, s, lim, blim, thr int){lf4RVV, lf8RVV, lf16RVV}
 	conv8Asm = func(dst []byte, dOff, dStride int, src []byte, sOff, sStride, step, w, h int, f *[8]int16) {

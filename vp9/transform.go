@@ -69,7 +69,7 @@ func clipAdd[T pixel](d T, v int64, maxV int) T {
 	return T(min(max(int(d)+int(int32(v)), 0), maxV))
 }
 
-func inverseTransform[T pixel](coef []int32, out *[32 * 32]int64, dst []T, off, stride int, tx int, txType uint8, eob int, lossless bool, bd int) {
+func inverseTransform[T pixel](coef []int32, out *[32 * 32]int64, scratch *txScratch, dst []T, off, stride int, tx int, txType uint8, eob int, lossless bool, bd int) {
 	maxV := (1 << bd) - 1
 	if lossless {
 		iwht4x4(coef, dst, off, stride, eob, maxV)
@@ -105,7 +105,6 @@ func inverseTransform[T pixel](coef []int32, out *[32 * 32]int64, dst []T, off, 
 
 		return
 	}
-	var in, res [32]int64
 	rows := n
 	if txType == dctDct {
 		switch {
@@ -117,6 +116,10 @@ func inverseTransform[T pixel](coef []int32, out *[32 * 32]int64, dst []T, off, 
 			rows = 16
 		}
 	}
+	if s, ok := any(dst).([]uint8); ok && bd == 8 && scratch != nil && inverseTransform8(coef, scratch, s, off, stride, tx, txType, rows) {
+		return
+	}
+	var in, res [32]int64
 	for i := range rows {
 		r := coef[i*n : i*n+n]
 		nz := false

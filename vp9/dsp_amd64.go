@@ -22,7 +22,27 @@ func lf16SSE(p *byte, s, lim, blim, thr int)
 //go:noescape
 func tr8x8SSE(dst *byte, dStride int, src *byte, sStride int)
 
+//go:noescape
+func idct8AVX2(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func iadst8AVX2(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func idct16AVX2(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func iadst16AVX2(in, out *int32, n int, tmp *int32)
+
+//go:noescape
+func idct32AVX2(in, out *int32, n int, tmp *int32)
+
 func dspInit() {
+	if cpu.AVX2 {
+		itxAsm = [3][2]itxKernel{{idct8AVX2, iadst8AVX2}, {idct16AVX2, iadst16AVX2}, {idct32AVX2, idct32AVX2}}
+		itxLanes = 8
+	}
+
 	tr8x8Asm = tr8x8SSE
 	lfAsm = [3]func(p *byte, s, lim, blim, thr int){lf4SSE, lf8SSE, lf16SSE}
 	conv8Asm = func(dst []byte, dOff, dStride int, src []byte, sOff, sStride, step, w, h int, f *[8]int16) {

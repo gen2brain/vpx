@@ -280,3 +280,38 @@ func TestLoopFilterKernelsMatchScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestTransformKernelsMatchScalar(t *testing.T) {
+	if itxAsm[0][0] == nil {
+		t.Skip("no kernel compiled in")
+	}
+	r := rand.New(rand.NewPCG(5, 6))
+	scalar := [3][2]tx1d{{idct8, iadst8}, {idct16, iadst16}, {idct32, idct32}}
+	var s txScratch
+	l := itxLanes
+	for iter := range 4000 {
+		tx := r.IntN(3)
+		kind := r.IntN(2)
+		n := 8 << tx
+		amp := []int{16, 256, 4096, 1 << 14}[r.IntN(4)]
+		for i := range n * n {
+			s.a[i] = 0
+			if r.IntN(3) == 0 {
+				s.a[i] = int32(r.IntN(2*amp) - amp)
+			}
+		}
+		itxAsm[tx][kind](&s.a[0], &s.b[0], n, &s.tmp[0])
+		var in, out [32]int64
+		for c := range l {
+			for j := range n {
+				in[j] = int64(s.a[j*n+c])
+			}
+			scalar[tx][kind](in[:n], out[:n])
+			for j := range n {
+				if int32(out[j]) != s.b[j*n+c] {
+					t.Fatalf("iter %d: n=%d kind %d lane %d row %d: %d, want %d", iter, n, kind, c, j, s.b[j*n+c], out[j])
+				}
+			}
+		}
+	}
+}

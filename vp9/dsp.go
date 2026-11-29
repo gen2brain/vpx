@@ -2,6 +2,70 @@ package vp9
 
 var tr8x8Asm func(dst *byte, dStride int, src *byte, sStride int)
 
+type itxKernel func(in, out *int32, n int, tmp *int32)
+
+var (
+	itxAsm   [3][2]itxKernel
+	itxLanes int
+)
+
+type txScratch struct {
+	a, b [32 * 32]int32
+	tmp  [512 * 8]int32
+}
+
+func inverseTransform8(coef []int32, s *txScratch, dst []uint8, off, stride, tx int, txType uint8, rows int) bool {
+	if tx == tx4x4 || itxAsm[0][0] == nil {
+		return false
+	}
+	n := 4 << tx
+	rowK, colK := itxAsm[tx-1][txType>>1&1], itxAsm[tx-1][txType&1]
+	l := itxLanes
+	groups := (rows + l - 1) / l
+	a, b := &s.a, &s.b
+	for j := range n {
+		row := a[j*n : j*n+groups*l]
+		for r := range row {
+			if r < rows {
+				row[r] = coef[r*n+j]
+			} else {
+				row[r] = 0
+			}
+		}
+	}
+	for g := range groups {
+		rowK(&a[g*l], &b[g*l], n, &s.tmp[0])
+	}
+	for r := range n {
+		row := a[r*n : r*n+n]
+		if r >= groups*l {
+			clear(row)
+
+			continue
+		}
+		for j := range row {
+			row[j] = b[j*n+r]
+		}
+	}
+	for g := range n / l {
+		colK(&a[g*l], &b[g*l], n, &s.tmp[0])
+	}
+	shift := uint(4 + tx)
+	if tx == tx32x32 {
+		shift = 6
+	}
+	rnd := int32(1) << (shift - 1)
+	for j := range n {
+		d := dst[off+j*stride : off+j*stride+n]
+		f := b[j*n : j*n+n]
+		for i := range d {
+			d[i] = uint8(min(max(int32(d[i])+(f[i]+rnd)>>shift, 0), 255))
+		}
+	}
+
+	return true
+}
+
 var lfAsm [3]func(p *byte, s, lim, blim, thr int)
 
 var conv8Asm func(dst []byte, dOff, dStride int, src []byte, sOff, sStride, step, w, h int, f *[8]int16)
