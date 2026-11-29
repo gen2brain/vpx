@@ -54,10 +54,9 @@ func lowerMVPrecision(m *mv, allowHP bool) {
 	}
 }
 
-func (t *tile) scaleMV(c *modeInfo, i int, ref int) mv {
-	m := c.mv[i]
+func (t *tile) scaleMV(m mv, from int8, ref int) mv {
 	b := &t.d.hdr.signBias
-	if b[c.ref[i]] != b[ref] {
+	if b[from] != b[ref] {
 		m.row, m.col = -m.row, -m.col
 	}
 
@@ -104,46 +103,29 @@ func (t *tile) findMVRefs(mode uint8, ref int, block int) ([2]mv, int) {
 	d := t.d
 	search := &mvRefBlocks[t.mi.sbType]
 	l := mvList{early: mode != nearMV}
-	b := &d.hdr.signBias
 	differentRef := false
 	var prev *mvRef
 	if d.usePrevMVs {
 		prev = &d.prevFrame.mvs[t.miRow*d.miCols+t.miCol]
 	}
 
-	i := 0
-	if block >= 0 {
-		for ; i < 2; i++ {
-			p := search[i]
-			if !t.isInside(int(p[0]), int(p[1])) {
-				continue
-			}
-			c := t.candidate(int(p[0]), int(p[1]))
-			differentRef = true
-			if int(c.ref[0]) == ref {
-				if l.add(subBlockMV(c, 0, int(p[1]), block)) {
-					return t.doneMVRefs(&l)
-				}
-			} else if int(c.ref[1]) == ref {
-				if l.add(subBlockMV(c, 1, int(p[1]), block)) {
-					return t.doneMVRefs(&l)
-				}
-			}
-		}
-	}
-	for ; i < len(search); i++ {
+	for i := range search {
 		p := search[i]
 		if !t.isInside(int(p[0]), int(p[1])) {
 			continue
 		}
 		c := t.candidate(int(p[0]), int(p[1]))
 		differentRef = true
+		sub := block
+		if i >= 2 {
+			sub = -1
+		}
 		if int(c.ref[0]) == ref {
-			if l.add(c.mv[0]) {
+			if l.add(subBlockMV(c, 0, int(p[1]), sub)) {
 				return t.doneMVRefs(&l)
 			}
 		} else if int(c.ref[1]) == ref {
-			if l.add(c.mv[1]) {
+			if l.add(subBlockMV(c, 1, int(p[1]), sub)) {
 				return t.doneMVRefs(&l)
 			}
 		}
@@ -170,12 +152,12 @@ func (t *tile) findMVRefs(mode uint8, ref int, block int) ([2]mv, int) {
 				continue
 			}
 			if int(c.ref[0]) != ref {
-				if l.add(t.scaleMV(c, 0, ref)) {
+				if l.add(t.scaleMV(c.mv[0], c.ref[0], ref)) {
 					return t.doneMVRefs(&l)
 				}
 			}
 			if c.compound() && int(c.ref[1]) != ref && c.mv[1] != c.mv[0] {
-				if l.add(t.scaleMV(c, 1, ref)) {
+				if l.add(t.scaleMV(c.mv[1], c.ref[1], ref)) {
 					return t.doneMVRefs(&l)
 				}
 			}
@@ -183,20 +165,12 @@ func (t *tile) findMVRefs(mode uint8, ref int, block int) ([2]mv, int) {
 	}
 	if prev != nil {
 		if int(prev.ref[0]) != ref && prev.ref[0] > refIntra {
-			m := prev.mv[0]
-			if b[prev.ref[0]] != b[ref] {
-				m.row, m.col = -m.row, -m.col
-			}
-			if l.add(m) {
+			if l.add(t.scaleMV(prev.mv[0], prev.ref[0], ref)) {
 				return t.doneMVRefs(&l)
 			}
 		}
 		if prev.ref[1] > refIntra && int(prev.ref[1]) != ref && prev.mv[1] != prev.mv[0] {
-			m := prev.mv[1]
-			if b[prev.ref[1]] != b[ref] {
-				m.row, m.col = -m.row, -m.col
-			}
-			if l.add(m) {
+			if l.add(t.scaleMV(prev.mv[1], prev.ref[1], ref)) {
 				return t.doneMVRefs(&l)
 			}
 		}
@@ -234,11 +208,11 @@ func (t *tile) modeContext() int {
 func (t *tile) appendSub8x8MVs(mode uint8, block, ref int) mv {
 	mi := t.mi
 	r := int(mi.ref[ref])
-	var best mv
 	switch block {
 	case 0:
 		l, n := t.findMVRefs(mode, r, block)
-		best = l[n-1]
+
+		return l[n-1]
 	case 1, 2:
 		if mode == nearestMV {
 			return mi.bmv[0][ref]
@@ -267,5 +241,5 @@ func (t *tile) appendSub8x8MVs(mode uint8, block, ref int) mv {
 		}
 	}
 
-	return best
+	return mv{}
 }

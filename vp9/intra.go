@@ -41,7 +41,7 @@ type intraEdge[T pixel] struct {
 }
 
 func predictIntra[T pixel](e *intraEdge[T], buf []T, off, stride int, mode uint8, tx int,
-	haveTop, haveLeft, haveRight bool, x0, y0, frameW, frameH int, toRight, toBottom bool, bd int) {
+	haveTop, haveLeft, haveRight bool, x0, y0, frameW, frameH int, rightEdge, bottomEdge bool, bd int) {
 	bs := 4 << tx
 	base := 128 << (bd - 8)
 	left := e.left[:bs]
@@ -51,7 +51,7 @@ func predictIntra[T pixel](e *intraEdge[T], buf []T, off, stride int, mode uint8
 	if ext&needLeft != 0 {
 		if haveLeft {
 			n := bs
-			if toBottom && y0+bs > frameH {
+			if bottomEdge && y0+bs > frameH {
 				n = frameH - y0
 			}
 			for i := range n {
@@ -69,17 +69,14 @@ func predictIntra[T pixel](e *intraEdge[T], buf []T, off, stride int, mode uint8
 		if haveTop {
 			a := off - stride
 			switch {
-			case !toRight || x0+bs <= frameW:
+			case !rightEdge || x0+bs <= frameW:
 				copy(above[:bs], buf[a:a+bs])
 			case x0 <= frameW:
 				r := frameW - x0
 				copy(above[:r], buf[a:a+r])
 				fill(above[r:bs], above[r-1])
 			}
-			e.above[15] = T(base + 1)
-			if haveLeft {
-				e.above[15] = buf[a-1]
-			}
+			e.above[15] = topLeft(buf, a, haveLeft, T(base+1))
 		} else {
 			fill(above[:bs], T(base-1))
 			e.above[15] = T(base - 1)
@@ -89,7 +86,7 @@ func predictIntra[T pixel](e *intraEdge[T], buf []T, off, stride int, mode uint8
 	if ext&needAboveRight != 0 {
 		if haveTop {
 			a := off - stride
-			if toRight {
+			if rightEdge {
 				switch {
 				case x0+2*bs <= frameW:
 					if haveRight && bs == 4 {
@@ -120,10 +117,7 @@ func predictIntra[T pixel](e *intraEdge[T], buf []T, off, stride int, mode uint8
 					fill(above[bs:2*bs], above[bs-1])
 				}
 			}
-			e.above[15] = T(base + 1)
-			if haveLeft {
-				e.above[15] = buf[a-1]
-			}
+			e.above[15] = topLeft(buf, a, haveLeft, T(base+1))
 		} else {
 			fill(above[:2*bs], T(base-1))
 			e.above[15] = T(base - 1)
@@ -189,6 +183,14 @@ func predictIntra[T pixel](e *intraEdge[T], buf []T, off, stride int, mode uint8
 			predD153(dst, stride, bs, ab, left)
 		}
 	}
+}
+
+func topLeft[T pixel](buf []T, a int, haveLeft bool, none T) T {
+	if haveLeft {
+		return buf[a-1]
+	}
+
+	return none
 }
 
 func predDC[T pixel](dst []T, stride, bs int, above, left []T, haveLeft, haveTop bool, mid T) {

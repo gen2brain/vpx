@@ -255,61 +255,46 @@ func (t *tile) readSkip() bool {
 	return s != 0
 }
 
+func (t *tile) readSubModes(sub func(b int) uint8, whole func() uint8) {
+	mi := t.mi
+	switch mi.sbType {
+	case block4x4:
+		for i := range 4 {
+			mi.bmode[i] = sub(i)
+		}
+		mi.mode = mi.bmode[3]
+	case block4x8:
+		mi.bmode[0] = sub(0)
+		mi.bmode[2] = mi.bmode[0]
+		mi.bmode[1] = sub(1)
+		mi.bmode[3] = mi.bmode[1]
+		mi.mode = mi.bmode[1]
+	case block8x4:
+		mi.bmode[0] = sub(0)
+		mi.bmode[1] = mi.bmode[0]
+		mi.bmode[2] = sub(2)
+		mi.bmode[3] = mi.bmode[2]
+		mi.mode = mi.bmode[2]
+	default:
+		mi.mode = whole()
+	}
+}
+
 func (t *tile) readIntraFrameModeInfo(xmis, ymis int) {
 	mi := t.mi
 	mi.segID = t.readIntraSegID(xmis, ymis)
 	mi.skip = t.readSkip()
 	mi.txSize = t.readTxSize(true)
 	mi.ref = [2]int8{refIntra, refNone}
-	switch mi.sbType {
-	case block4x4:
-		for i := range 4 {
-			mi.bmode[i] = t.readIntraModeKF(i)
-		}
-		mi.mode = mi.bmode[3]
-	case block4x8:
-		mi.bmode[0] = t.readIntraModeKF(0)
-		mi.bmode[2] = mi.bmode[0]
-		mi.bmode[1] = t.readIntraModeKF(1)
-		mi.bmode[3] = mi.bmode[1]
-		mi.mode = mi.bmode[1]
-	case block8x4:
-		mi.bmode[0] = t.readIntraModeKF(0)
-		mi.bmode[1] = mi.bmode[0]
-		mi.bmode[2] = t.readIntraModeKF(2)
-		mi.bmode[3] = mi.bmode[2]
-		mi.mode = mi.bmode[2]
-	default:
-		mi.mode = t.readIntraModeKF(0)
-	}
+	t.readSubModes(t.readIntraModeKF, func() uint8 { return t.readIntraModeKF(0) })
 	mi.uvMode = uint8(t.r.Tree(intraModeTree, kfUVModeProbs[mi.mode][:]))
 }
 
 func (t *tile) readIntraBlockModeInfo() {
 	mi := t.mi
-	switch mi.sbType {
-	case block4x4:
-		for i := range 4 {
-			mi.bmode[i] = t.readIntraModeY(0)
-		}
-		mi.mode = mi.bmode[3]
-	case block4x8:
-		mi.bmode[0] = t.readIntraModeY(0)
-		mi.bmode[2] = mi.bmode[0]
-		mi.bmode[1] = t.readIntraModeY(0)
-		mi.bmode[3] = mi.bmode[1]
-		mi.mode = mi.bmode[1]
-	case block8x4:
-		mi.bmode[0] = t.readIntraModeY(0)
-		mi.bmode[1] = mi.bmode[0]
-		mi.bmode[2] = t.readIntraModeY(0)
-		mi.bmode[3] = mi.bmode[2]
-		mi.mode = mi.bmode[2]
-	default:
-		mi.mode = t.readIntraModeY(int(sizeGroup[mi.sbType]))
-	}
+	t.readSubModes(func(int) uint8 { return t.readIntraModeY(0) }, func() uint8 { return t.readIntraModeY(int(sizeGroup[mi.sbType])) })
 	mi.uvMode = t.readIntraModeUV(mi.mode)
-	mi.interp = 3
+	mi.interp = interpNone
 	mi.ref = [2]int8{refIntra, refNone}
 }
 
@@ -692,7 +677,7 @@ func (t *tile) readRefFrames() {
 }
 
 func (t *tile) switchableInterpContext() int {
-	lt, at := 3, 3
+	lt, at := interpNone, interpNone
 	if t.left != nil {
 		lt = int(t.left.interp)
 	}
@@ -702,37 +687,34 @@ func (t *tile) switchableInterpContext() int {
 	switch {
 	case lt == at:
 		return lt
-	case lt == 3:
+	case lt == interpNone:
 		return at
-	case at == 3:
+	case at == interpNone:
 		return lt
 	}
 
-	return 3
+	return interpNone
 }
 
 func (t *tile) readMVComponent(c *mvComponentProbs, usehp bool) int {
 	sign := t.r.Bit(c.sign)
 	class := t.r.Tree(mvClassTree, c.classes[:])
-	var mag, d, fr, hp int
+	var mag, d, fr int
+	hpProb := c.hp
 	if class == 0 {
 		d = t.r.Bit(c.class0[0])
 		fr = t.r.Tree(mvFPTree, c.class0FP[d][:])
-		hp = 1
-		if usehp {
-			hp = t.r.Bit(c.class0HP)
-		}
+		hpProb = c.class0HP
 	} else {
-		n := class
-		for i := range n {
+		for i := range class {
 			d |= t.r.Bit(c.bits[i]) << i
 		}
 		mag = 2 << (class + 2)
 		fr = t.r.Tree(mvFPTree, c.fp[:])
-		hp = 1
-		if usehp {
-			hp = t.r.Bit(c.hp)
-		}
+	}
+	hp := 1
+	if usehp {
+		hp = t.r.Bit(hpProb)
 	}
 	mag += (d<<3 | fr<<1 | hp) + 1
 	if sign != 0 {
@@ -742,7 +724,7 @@ func (t *tile) readMVComponent(c *mvComponentProbs, usehp bool) int {
 	return mag
 }
 
-func (t *tile) countMVComponent(v int, c *mvComponentCounts) {
+func countMVComponent(v int, c *mvComponentCounts) {
 	s := 0
 	if v < 0 {
 		s = 1
@@ -790,17 +772,16 @@ func (t *tile) readMV(ref mv) (mv, bool) {
 	if t.counts != nil {
 		t.counts.mvJoints[j]++
 		if diff[0] != 0 {
-			t.countMVComponent(diff[0], &t.counts.mvComps[0])
+			countMVComponent(diff[0], &t.counts.mvComps[0])
 		}
 		if diff[1] != 0 {
-			t.countMVComponent(diff[1], &t.counts.mvComps[1])
+			countMVComponent(diff[1], &t.counts.mvComps[1])
 		}
 	}
 	r := int(ref.row) + diff[0]
 	c := int(ref.col) + diff[1]
-	const lo, hi = -(1 << 14), (1 << 14) - 1
 
-	return mv{row: int16(r), col: int16(c)}, r > lo && r < hi && c > lo && c < hi
+	return mv{row: int16(r), col: int16(c)}, r > mvLow && r < mvHigh && c > mvLow && c < mvHigh
 }
 
 func (t *tile) assignMV(mode uint8, out *[2]mv, refMV, nearMVs [2]mv, compound bool) bool {
@@ -842,7 +823,7 @@ func (t *tile) readInterBlockModeInfo() {
 	if d.seg.active(int(mi.segID), segLvlSkip) {
 		mi.mode = zeroMV
 		if mi.sbType < block8x8 {
-			t.err = ErrUnsupported
+			t.err = ErrInvalid
 
 			return
 		}
@@ -861,8 +842,13 @@ func (t *tile) readInterBlockModeInfo() {
 	}
 
 	if mi.sbType < block8x8 {
-		w4 := 1 << t.bwl
-		h4 := 1 << t.bhl
+		w4, h4 := 1, 1
+		switch mi.sbType {
+		case block4x8:
+			h4 = 2
+		case block8x4:
+			w4 = 2
+		}
 		gotNew := false
 		var bestSub [2]mv
 		var bmode uint8

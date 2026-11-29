@@ -57,13 +57,7 @@ func (t *tile) decodeCoefs(plane, tx int, dq *[2]int32, ctx int, sc *scanOrder, 
 	if tx == tx32x32 {
 		dqShift = 1
 	}
-	cat6 := cat6ProbHigh12[4:]
-	switch d.cc.bitDepth {
-	case 10:
-		cat6 = cat6ProbHigh12[2:]
-	case 12:
-		cat6 = cat6ProbHigh12[:]
-	}
+	cat6 := cat6ProbHigh12[12-d.cc.bitDepth:]
 	scan := sc.scan
 	nb := sc.neighbors
 	cache := &t.tokenCache
@@ -161,7 +155,7 @@ func (t *tile) readCoeff(probs []uint8) int {
 	return v
 }
 
-func (t *tile) decodeBlockTokens(plane, row, col, tx int, sc *scanOrder) int {
+func (t *tile) decodeBlockTokens(plane, row, col, tx, maxW, maxH int, sc *scanOrder) int {
 	pd := &t.planes[plane]
 	a := t.d.aboveNonzero[plane][pd.aboveOff+col:]
 	l := t.leftNonzero[plane][pd.leftOff+row:]
@@ -191,14 +185,8 @@ func (t *tile) decodeBlockTokens(plane, row, col, tx int, sc *scanOrder) int {
 	if eob > 0 {
 		v = 1
 	}
-	wa := n
-	if t.maxBlocksWide > 0 && col+n > t.maxBlocksWide {
-		wa = max(t.maxBlocksWide-col, 0)
-	}
-	hl := n
-	if t.maxBlocksHigh > 0 && row+n > t.maxBlocksHigh {
-		hl = max(t.maxBlocksHigh-row, 0)
-	}
+	wa := min(n, maxW-col)
+	hl := min(n, maxH-row)
 	for i := range n {
 		a[i] = 0
 		l[i] = 0

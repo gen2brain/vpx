@@ -48,7 +48,6 @@ func (r *bitReader) overrun() bool {
 
 const (
 	keyFrame = iota
-	interFrame
 )
 
 const (
@@ -79,7 +78,6 @@ type segmentation struct {
 	enabled        bool
 	updateMap      bool
 	temporalUpdate bool
-	updateData     bool
 	absDelta       bool
 	treeProbs      [7]uint8
 	predProbs      [3]uint8
@@ -100,7 +98,6 @@ type loopFilter struct {
 	level        int
 	sharpness    int
 	deltaEnabled bool
-	deltaUpdate  bool
 	refDeltas    [4]int8
 	modeDeltas   [2]int8
 }
@@ -118,34 +115,31 @@ type colorConfig struct {
 }
 
 type frameHeader struct {
-	profile           int
-	showExisting      bool
-	showExistingIdx   int
-	frameType         int
-	showFrame         bool
-	errorResilient    bool
-	intraOnly         bool
-	resetContext      int
-	refreshFlags      int
-	refIdx            [3]int
-	signBias          [4]bool
-	width, height     int
-	renderW, renderH  int
-	sizeFromRef       int
-	allowHP           bool
-	interpFilter      int
-	refreshContext    bool
-	parallelMode      bool
-	contextIdx        int
-	baseQ             int
-	deltaQYDC         int
-	deltaQUVDC        int
-	deltaQUVAC        int
-	lossless          bool
-	tileColsLog2      int
-	tileRowsLog2      int
-	compressedSize    int
-	uncompressedBytes int
+	profile          int
+	showExisting     bool
+	showExistingIdx  int
+	frameType        int
+	showFrame        bool
+	errorResilient   bool
+	intraOnly        bool
+	resetContext     int
+	refreshFlags     int
+	refIdx           [3]int
+	signBias         [4]bool
+	renderW, renderH int
+	allowHP          bool
+	interpFilter     int
+	refreshContext   bool
+	parallelMode     bool
+	contextIdx       int
+	baseQ            int
+	deltaQYDC        int
+	deltaQUVDC       int
+	deltaQUVAC       int
+	lossless         bool
+	tileColsLog2     int
+	tileRowsLog2     int
+	compressedSize   int
 }
 
 func (h *frameHeader) intra() bool {
@@ -223,13 +217,8 @@ func readDeltaQ(r *bitReader) int {
 func readLoopFilter(r *bitReader, lf *loopFilter) {
 	lf.level = r.f(6)
 	lf.sharpness = r.f(3)
-	lf.deltaUpdate = false
 	lf.deltaEnabled = r.flag()
-	if !lf.deltaEnabled {
-		return
-	}
-	lf.deltaUpdate = r.flag()
-	if !lf.deltaUpdate {
+	if !lf.deltaEnabled || !r.flag() {
 		return
 	}
 	for i := range lf.refDeltas {
@@ -254,7 +243,6 @@ func readProbOrMax(r *bitReader) uint8 {
 
 func readSegmentation(r *bitReader, s *segmentation) {
 	s.updateMap = false
-	s.updateData = false
 	s.enabled = r.flag()
 	if !s.enabled {
 		return
@@ -272,8 +260,7 @@ func readSegmentation(r *bitReader, s *segmentation) {
 			}
 		}
 	}
-	s.updateData = r.flag()
-	if !s.updateData {
+	if !r.flag() {
 		return
 	}
 	s.absDelta = r.flag()

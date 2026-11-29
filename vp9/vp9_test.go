@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -314,4 +315,22 @@ func TestTransformKernelsMatchScalar(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestFrameCountsAreUint32(t *testing.T) {
+	var walk func(reflect.Type)
+	walk = func(ty reflect.Type) {
+		switch ty.Kind() {
+		case reflect.Struct:
+			for i := range ty.NumField() {
+				walk(ty.Field(i).Type)
+			}
+		case reflect.Array:
+			walk(ty.Elem())
+		case reflect.Uint32:
+		default:
+			t.Fatalf("frameCounts holds a %v; add sums it as uint32 words", ty)
+		}
+	}
+	walk(reflect.TypeOf(frameCounts{}))
 }

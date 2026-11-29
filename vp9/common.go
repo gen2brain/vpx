@@ -55,6 +55,13 @@ const (
 	newMV
 )
 
+const interpNone = 3
+
+const (
+	mvLow  = -(1 << 14)
+	mvHigh = 1<<14 - 1
+)
+
 const (
 	refNone  = -1
 	refIntra = 0
@@ -63,10 +70,6 @@ const (
 	refAlt   = 3
 )
 
-var bWidthLog2 = [13]uint8{0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4}
-var bHeightLog2 = [13]uint8{0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4}
-var num4x4Wide = [13]uint8{1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16}
-var num4x4High = [13]uint8{1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16}
 var num8x8Wide = [13]uint8{1, 1, 1, 1, 1, 2, 2, 2, 4, 4, 4, 8, 8}
 var num8x8High = [13]uint8{1, 1, 1, 1, 2, 1, 2, 4, 2, 4, 8, 4, 8}
 var sizeGroup = [13]uint8{0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3}

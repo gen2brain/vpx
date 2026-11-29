@@ -42,7 +42,7 @@ func convolve[T pixel](s *mcScratch[T], src []T, srcOff, srcStride int, dst []T,
 func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, x0q4, xstep, w, h, maxV int) {
 	srcOff -= 3
-	if xstep == 16 && conv8(src, srcOff+x0q4>>4, srcStride, 1, dst, dstOff, dstStride, &kernel[x0q4&15], w, h) {
+	if xstep == 16 && conv8(src, srcOff+(x0q4>>4), srcStride, 1, dst, dstOff, dstStride, &kernel[x0q4&15], w, h) {
 		return
 	}
 	if xstep == 16 {
@@ -141,13 +141,11 @@ func buildMCBorder[T pixel](src []T, srcStride int, dst []T, dstStride, x, y, bw
 }
 
 type interArgs struct {
-	plane          int
 	bw, bh         int
 	x, y           int
 	w, h           int
 	miX, miY       int
 	ssX, ssY       int
-	miCol, miRow   int
 	toLeft, toTop  int
 	toRight, toBot int
 	m              mv

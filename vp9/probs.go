@@ -32,7 +32,7 @@ var intraModeTree = []int8{
 	-d153Pred, -d207Pred,
 }
 
-var interModeTree = []int8{-(zeroMV - nearestMV), 2, -(nearestMV - nearestMV), 4, -(nearMV - nearestMV), -(newMV - nearestMV)}
+var interModeTree = []int8{-(zeroMV - nearestMV), 2, 0, 4, -(nearMV - nearestMV), -(newMV - nearestMV)}
 
 var partitionTree = []int8{-partitionNone, 2, -partitionHorz, 4, -partitionVert, -partitionSplit}
 

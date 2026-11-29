@@ -33,9 +33,20 @@ func (fb *frameBuf) ref() {
 }
 
 func (fb *frameBuf) unref() {
-	if fb.refs.Add(-1) == 0 {
+	switch n := fb.refs.Add(-1); {
+	case n == 0:
 		fb.pool.put(fb)
+	case n < 0:
+		panic("vp9: picture released more times than it was held")
 	}
+}
+
+func (fb *frameBuf) planeSize(i int) (int, int) {
+	if i == 0 {
+		return fb.w, fb.h
+	}
+
+	return (fb.w + fb.ssX) >> fb.ssX, (fb.h + fb.ssY) >> fb.ssY
 }
 
 func (fb *frameBuf) picture() *Picture {
@@ -61,11 +72,7 @@ func (fb *frameBuf) picture() *Picture {
 		p.Layout = 444
 	}
 	for i := range 3 {
-		w, h := fb.w, fb.h
-		if i > 0 {
-			w = (w + fb.ssX) >> fb.ssX
-			h = (h + fb.ssY) >> fb.ssY
-		}
+		w, h := fb.planeSize(i)
 		n := (h-1)*fb.stride[i] + w
 		if fb.bitDepth == 8 {
 			p.Data[i] = fb.p8[i][:n:n]
@@ -130,6 +137,14 @@ func (p *framePool) get(w, h int, cc colorConfig, miCols, miRows int) *frameBuf 
 
 func (p *framePool) put(fb *frameBuf) {
 	p.mu.Lock()
+	keep := p.free[:0]
+	for _, f := range p.free {
+		if f.pw == fb.pw && f.ph == fb.ph && f.bitDepth == fb.bitDepth {
+			keep = append(keep, f)
+		}
+	}
+	clear(p.free[len(keep):])
+	p.free = keep
 	if len(p.free) < 4 {
 		p.free = append(p.free, fb)
 	}

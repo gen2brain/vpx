@@ -1,6 +1,7 @@
 package vp9
 
 import (
+	"math"
 	"runtime"
 
 	"github.com/gen2brain/vpx/internal/boolcoder"
@@ -32,34 +33,31 @@ type Decoder struct {
 	prevFrame *frameBuf
 	active    [3]refBuf
 
-	width, height       int
-	lastWidth           int
-	lastHeight          int
-	lastShowFrame       bool
-	lastFrameType       int
-	intraOnly           bool
-	lastIntraOnly       bool
-	usePrevMVs          bool
-	needResync          bool
-	started             bool
-	miCols, miRows      int
-	sb64Cols, sb64Rows  int
-	segMaps             [2][]uint8
-	segCur              int
-	mis                 []modeInfo
-	grid                []*modeInfo
-	aboveNonzero        [3][]uint8
-	abovePartition      []uint8
-	aboveSegPred        []uint8
-	segDequant          [maxSegments][2][2]int32
-	lfLevels            [maxSegments][4][2]uint8
-	lfInfo              lfThresholds
-	tiles               []tile
-	pool                framePool
-	sent                int
-	out                 []*Picture
-	frameW8, frameH8    int
-	skipLoopFilterFrame bool
+	width, height  int
+	lastWidth      int
+	lastHeight     int
+	lastShowFrame  bool
+	lastFrameType  int
+	intraOnly      bool
+	lastIntraOnly  bool
+	usePrevMVs     bool
+	needResync     bool
+	started        bool
+	miCols, miRows int
+	sb64Cols       int
+	segMaps        [2][]uint8
+	segCur         int
+	mis            []modeInfo
+	grid           []*modeInfo
+	aboveNonzero   [3][]uint8
+	abovePartition []uint8
+	segDequant     [maxSegments][2][2]int32
+	lfLevels       [maxSegments][4][2]uint8
+	lfInfo         lfThresholds
+	tiles          []tile
+	pool           framePool
+	sent           int
+	out            []*Picture
 }
 
 type refBuf struct {
@@ -157,7 +155,7 @@ func (d *Decoder) Send(data []byte) error {
 	return nil
 }
 
-// Receive returns the next shown picture, or nil when none is waiting.
+// Receive returns the next shown picture, or nil when none is waiting; the error is always nil.
 func (d *Decoder) Receive() (*Picture, error) {
 	if len(d.out) == 0 {
 		return nil, nil
@@ -168,12 +166,19 @@ func (d *Decoder) Receive() (*Picture, error) {
 	return p, nil
 }
 
-// Flush drops the pictures waiting to be received.
+// Flush drops the waiting pictures and forgets the references, so decoding resumes at a key frame.
 func (d *Decoder) Flush() {
 	for _, p := range d.out {
 		p.Release()
 	}
 	d.out = d.out[:0]
+	d.releaseCur()
+	d.dropRefs()
+	if d.prevFrame != nil {
+		d.prevFrame.unref()
+		d.prevFrame = nil
+	}
+	d.started = false
 }
 
 func (d *Decoder) decodeFrame(data []byte) (*Picture, error) {
@@ -186,6 +191,8 @@ func (d *Decoder) decodeFrame(data []byte) (*Picture, error) {
 	r := bitReader{buf: data}
 	h := &d.hdr
 	if err := d.readUncompressedHeader(&r); err != nil {
+		d.releaseCur()
+
 		return nil, err
 	}
 	if h.showExisting {
@@ -197,11 +204,10 @@ func (d *Decoder) decodeFrame(data []byte) (*Picture, error) {
 
 		return fb.picture(), nil
 	}
-	if r.overrun() {
-		return nil, ErrInvalid
-	}
 	start := r.bytes()
-	if h.compressedSize > len(data)-start {
+	if r.overrun() || h.compressedSize > len(data)-start {
+		d.releaseCur()
+
 		return nil, ErrInvalid
 	}
 
@@ -275,10 +281,8 @@ func (d *Decoder) readUncompressedHeader(r *bitReader) error {
 		return ErrInvalid
 	}
 	h.profile = r.bit() | r.bit()<<1
-	if h.profile == 3 {
-		if r.flag() {
-			return ErrUnsupported
-		}
+	if h.profile == 3 && r.flag() {
+		return ErrUnsupported
 	}
 	h.showExisting = r.flag()
 	if h.showExisting {
@@ -305,10 +309,6 @@ func (d *Decoder) readUncompressedHeader(r *bitReader) error {
 		if err := d.setupFrameSize(r); err != nil {
 			return err
 		}
-		if d.needResync {
-			d.dropRefs()
-			d.needResync = false
-		}
 	} else {
 		d.intraOnly = false
 		if !h.showFrame {
@@ -332,10 +332,6 @@ func (d *Decoder) readUncompressedHeader(r *bitReader) error {
 			h.refreshFlags = r.f(8)
 			if err := d.setupFrameSize(r); err != nil {
 				return err
-			}
-			if d.needResync {
-				d.dropRefs()
-				d.needResync = false
 			}
 		} else {
 			if d.needResync || !d.started {
@@ -425,20 +421,29 @@ func (d *Decoder) setupFrameSize(r *bitReader) error {
 		return err
 	}
 	d.readRenderSize(r)
+	d.newFrame()
+	if d.needResync {
+		d.dropRefs()
+		d.needResync = false
+	}
 
-	return d.newFrame()
+	return nil
 }
 
 func (d *Decoder) setupFrameSizeWithRefs(r *bitReader) error {
 	hd := &d.hdr
+	var refs [3]*frameBuf
+	for i := range refs {
+		fb := d.refs[hd.refIdx[i]]
+		if fb == nil || fb.bitDepth != d.cc.bitDepth || fb.ssX != d.cc.ssX || fb.ssY != d.cc.ssY {
+			return ErrInvalid
+		}
+		refs[i] = fb
+	}
 	w, h := 0, 0
 	found := false
-	for i := range 3 {
+	for _, fb := range refs {
 		if r.flag() {
-			fb := d.refs[hd.refIdx[i]]
-			if fb == nil {
-				return ErrInvalid
-			}
 			w, h = fb.w, fb.h
 			found = true
 
@@ -449,27 +454,19 @@ func (d *Decoder) setupFrameSizeWithRefs(r *bitReader) error {
 		w, h = readFrameSize(r)
 	}
 	valid := false
-	for i := range 3 {
-		fb := d.refs[hd.refIdx[i]]
-		if fb != nil && validRefSize(fb.w, fb.h, w, h) {
-			valid = true
-		}
+	for _, fb := range refs {
+		valid = valid || validRefSize(fb.w, fb.h, w, h)
 	}
 	if !valid {
 		return ErrInvalid
-	}
-	for i := range 3 {
-		fb := d.refs[hd.refIdx[i]]
-		if fb == nil || fb.bitDepth != d.cc.bitDepth || fb.ssX != d.cc.ssX || fb.ssY != d.cc.ssY {
-			return ErrInvalid
-		}
 	}
 	if err := d.resize(w, h); err != nil {
 		return err
 	}
 	d.readRenderSize(r)
+	d.newFrame()
 
-	return d.newFrame()
+	return nil
 }
 
 func (d *Decoder) readRenderSize(r *bitReader) {
@@ -480,10 +477,10 @@ func (d *Decoder) readRenderSize(r *bitReader) {
 }
 
 func (d *Decoder) resize(w, h int) error {
-	if lim := d.sizeLimit(); lim >= 0 && int64(w)*int64(h) > int64(lim) {
+	area := int64(w+63) * int64(h+63)
+	if lim := d.sizeLimit(); lim >= 0 && int64(w)*int64(h) > int64(lim) || area > math.MaxInt>>4 {
 		return ErrUnsupported
 	}
-	d.hdr.width, d.hdr.height = w, h
 	if w == d.width && h == d.height {
 		return nil
 	}
@@ -503,28 +500,24 @@ func (d *Decoder) resize(w, h int) error {
 	}
 	d.miCols, d.miRows = miCols, miRows
 	d.sb64Cols = (miCols + 7) >> 3
-	d.sb64Rows = (miRows + 7) >> 3
 	clear(d.segMaps[d.segCur^1])
 	aligned := d.sb64Cols * 16
 	for i := range d.aboveNonzero {
 		d.aboveNonzero[i] = make([]uint8, aligned)
 	}
 	d.abovePartition = make([]uint8, d.sb64Cols*8)
-	d.aboveSegPred = make([]uint8, d.sb64Cols*8)
 	d.width, d.height = w, h
 
 	return nil
 }
 
-func (d *Decoder) newFrame() error {
+func (d *Decoder) newFrame() {
 	d.releaseCur()
 	fb := d.pool.get(d.width, d.height, d.cc, d.miCols, d.miRows)
 	fb.colorSpace = d.cc.colorSpace
 	fb.fullRange = d.cc.fullRange
 	fb.renderW, fb.renderH = d.hdr.renderW, d.hdr.renderH
 	d.cur = fb
-
-	return nil
 }
 
 func (d *Decoder) setupPastIndependence() {
@@ -559,28 +552,16 @@ func qIndex(s *segmentation, seg, base int) int {
 	return base
 }
 
-func dcQ(q, delta, bd int) int32 {
-	q = min(max(q+delta, 0), 255)
-	switch bd {
-	case 10:
-		return int32(dcQLookup10[q])
-	case 12:
-		return int32(dcQLookup12[q])
-	}
+var dcQLookup = [3]*[256]int16{&dcQLookup8, &dcQLookup10, &dcQLookup12}
 
-	return int32(dcQLookup8[q])
+var acQLookup = [3]*[256]int16{&acQLookup8, &acQLookup10, &acQLookup12}
+
+func dcQ(q, delta, bd int) int32 {
+	return int32(dcQLookup[(bd-8)>>1][min(max(q+delta, 0), 255)])
 }
 
 func acQ(q, delta, bd int) int32 {
-	q = min(max(q+delta, 0), 255)
-	switch bd {
-	case 10:
-		return int32(acQLookup10[q])
-	case 12:
-		return int32(acQLookup12[q])
-	}
-
-	return int32(acQLookup8[q])
+	return int32(acQLookup[(bd-8)>>1][min(max(q+delta, 0), 255)])
 }
 
 func (d *Decoder) setupSegDequant() {

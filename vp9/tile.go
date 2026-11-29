@@ -10,7 +10,6 @@ import (
 type tilePlane struct {
 	ssX, ssY int
 	n4w, n4h int
-	n4wl     int
 	aboveOff int
 	leftOff  int
 }
@@ -30,16 +29,13 @@ type tile struct {
 	leftPartition [8]uint8
 	planes        [3]tilePlane
 
-	mi            *modeInfo
-	above, left   *modeInfo
-	miRow, miCol  int
-	toLeft        int
-	toRight       int
-	toTop         int
-	toBottom      int
-	bwl, bhl      int
-	maxBlocksWide int
-	maxBlocksHigh int
+	mi           *modeInfo
+	above, left  *modeInfo
+	miRow, miCol int
+	toLeft       int
+	toRight      int
+	toTop        int
+	toBottom     int
 
 	coef       [32 * 32]int32
 	txOut      [32 * 32]int64
@@ -237,14 +233,6 @@ func (t *tile) decodePartition(row, col, bsize, n4l2 int) {
 	p := t.readPartition(row, col, hasRows, hasCols, n8l2)
 	sub := int(subsizeLookup[p][bsize])
 	if hbs == 0 {
-		t.bwl = 1
-		if p&partitionVert != 0 {
-			t.bwl = 0
-		}
-		t.bhl = 1
-		if p&partitionHorz != 0 {
-			t.bhl = 0
-		}
 		t.decodeBlock(row, col, sub, 1, 1)
 	} else {
 		switch p {
@@ -267,11 +255,9 @@ func (t *tile) decodePartition(row, col, bsize, n4l2 int) {
 			t.decodePartition(row+hbs, col+hbs, sub, n8l2)
 		}
 	}
-	if bsize >= block8x8 && (bsize == block8x8 || p != partitionSplit) {
+	if bsize == block8x8 || p != partitionSplit {
 		for i := range n8 {
-			if col+i < len(d.abovePartition) {
-				d.abovePartition[col+i] = partitionContextAbove[sub]
-			}
+			d.abovePartition[col+i] = partitionContextAbove[sub]
 			t.leftPartition[(row+i)&7] = partitionContextLeft[sub]
 		}
 	}
@@ -307,7 +293,6 @@ func (t *tile) decodeBlock(row, col, bsize, bwl, bhl int) {
 		p.ssX, p.ssY = ssX, ssY
 		p.n4w = (bw << 1) >> ssX
 		p.n4h = (bh << 1) >> ssY
-		p.n4wl = bwl - ssX
 		p.aboveOff = (col * 2) >> ssX
 		p.leftOff = ((row * 2) & 15) >> ssY
 	}
@@ -364,13 +349,6 @@ func (t *tile) planeLimits(p *tilePlane) (int, int) {
 	if t.toBottom < 0 {
 		h += t.toBottom >> (5 + p.ssY)
 	}
-	t.maxBlocksWide, t.maxBlocksHigh = 0, 0
-	if t.toRight < 0 {
-		t.maxBlocksWide = w
-	}
-	if t.toBottom < 0 {
-		t.maxBlocksHigh = h
-	}
 
 	return w, h
 }
@@ -378,24 +356,15 @@ func (t *tile) planeLimits(p *tilePlane) (int, int) {
 func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[T]) {
 	d := t.d
 	mi := t.mi
-	fb := d.cur
 	bd := d.cc.bitDepth
 	lossless := d.hdr.lossless
 	if !mi.isInter() {
 		for plane := range 3 {
 			p := &t.planes[plane]
-			tx := int(mi.txSize)
-			if plane > 0 {
-				tx = uvTxSize(mi, p.ssX, p.ssY)
-			}
+			tx, maxW, maxH, stride, bx, by := t.planeSetup(plane)
 			step := 1 << tx
-			maxW, maxH := t.planeLimits(p)
-			stride := fb.stride[plane]
 			frameW := ((d.width + 7) &^ 7) >> p.ssX
 			frameH := ((d.height + 7) &^ 7) >> p.ssY
-			bx := (t.miCol * 8) >> p.ssX
-			by := (t.miRow * 8) >> p.ssY
-			bw := 1 << p.n4wl
 			for row := 0; row < maxH; row += step {
 				for col := 0; col < maxW; col += step {
 					mode := mi.uvMode
@@ -410,7 +379,7 @@ func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[
 					off := y0*stride + x0
 					haveTop := row > 0 || t.above != nil
 					haveLeft := col > 0 || t.left != nil
-					haveRight := col+step < bw
+					haveRight := col+step < p.n4w
 					predictIntra(e, planes[plane], off, stride, mode, tx, haveTop, haveLeft, haveRight,
 						x0, y0, frameW, frameH, t.toRight < 0, t.toBottom < 0, bd)
 					if mi.skip {
@@ -420,11 +389,8 @@ func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[
 					if plane == 0 && !lossless {
 						txType = intraModeToTxType[mode]
 					}
-					sc := scanOrders[tx][dctDct]
-					if plane == 0 && !lossless {
-						sc = scanOrders[tx][txType]
-					}
-					eob := t.decodeBlockTokens(plane, row, col, tx, sc)
+					sc := scanOrders[tx][txType]
+					eob := t.decodeBlockTokens(plane, row, col, tx, maxW, maxH, sc)
 					if eob > 0 {
 						inverseTransform(t.coef[:], &t.txOut, &t.itx, planes[plane], off, stride, tx, txType, eob, lossless, bd)
 						t.clearCoef(sc, eob)
@@ -442,20 +408,12 @@ func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[
 	}
 	eobTotal := 0
 	for plane := range 3 {
-		p := &t.planes[plane]
-		tx := int(mi.txSize)
-		if plane > 0 {
-			tx = uvTxSize(mi, p.ssX, p.ssY)
-		}
+		tx, maxW, maxH, stride, bx, by := t.planeSetup(plane)
 		step := 1 << tx
-		maxW, maxH := t.planeLimits(p)
-		stride := fb.stride[plane]
-		bx := (t.miCol * 8) >> p.ssX
-		by := (t.miRow * 8) >> p.ssY
 		sc := scanOrders[tx][dctDct]
 		for row := 0; row < maxH; row += step {
 			for col := 0; col < maxW; col += step {
-				eob := t.decodeBlockTokens(plane, row, col, tx, sc)
+				eob := t.decodeBlockTokens(plane, row, col, tx, maxW, maxH, sc)
 				if eob > 0 {
 					off := (by+row*4)*stride + bx + col*4
 					inverseTransform(t.coef[:], &t.txOut, &t.itx, planes[plane], off, stride, tx, dctDct, eob, lossless, bd)
@@ -468,6 +426,17 @@ func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[
 	if mi.sbType >= block8x8 && eobTotal == 0 {
 		mi.skip = true
 	}
+}
+
+func (t *tile) planeSetup(plane int) (tx, maxW, maxH, stride, bx, by int) {
+	p := &t.planes[plane]
+	tx = int(t.mi.txSize)
+	if plane > 0 {
+		tx = uvTxSize(t.mi, p.ssX, p.ssY)
+	}
+	maxW, maxH = t.planeLimits(p)
+
+	return tx, maxW, maxH, t.d.cur.stride[plane], (t.miCol * 8) >> p.ssX, (t.miRow * 8) >> p.ssY
 }
 
 func (t *tile) clearCoef(sc *scanOrder, eob int) {
@@ -497,13 +466,9 @@ func predictInterBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T]) {
 		for plane := range 3 {
 			p := &t.planes[plane]
 			refPlane := framePlanes[T](ref)[plane]
-			fw, fh := ref.w, ref.h
-			if plane > 0 {
-				fw = (fw + ref.ssX) >> ref.ssX
-				fh = (fh + ref.ssY) >> ref.ssY
-			}
+			fw, fh := ref.planeSize(plane)
 			a := interArgs{
-				plane: plane, bw: 4 * p.n4w, bh: 4 * p.n4h,
+				bw: 4 * p.n4w, bh: 4 * p.n4h,
 				miX: t.miCol * 8, miY: t.miRow * 8,
 				ssX: p.ssX, ssY: p.ssY,
 				toLeft: t.toLeft, toTop: t.toTop, toRight: t.toRight, toBot: t.toBottom,

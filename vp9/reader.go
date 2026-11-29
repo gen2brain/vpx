@@ -79,7 +79,7 @@ func (m *Reader) next() ([]byte, time.Duration, error) {
 	return m.sample, time.Duration(t/m.rate)*time.Second + time.Duration(t%m.rate)*time.Second/time.Duration(m.rate), nil
 }
 
-// Next returns the next shown picture and its time; it releases the previous picture.
+// Next returns the next shown picture and its time, or io.EOF at the end; it releases the previous picture.
 func (m *Reader) Next() (*Picture, time.Duration, error) {
 	if m.shown != nil {
 		m.shown.Release()
