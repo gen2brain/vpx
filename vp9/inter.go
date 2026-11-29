@@ -42,12 +42,29 @@ func convolve[T pixel](s *mcScratch[T], src []T, srcOff, srcStride int, dst []T,
 func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, x0q4, xstep, w, h, maxV int) {
 	srcOff -= 3
+	if xstep == 16 {
+		f := &kernel[x0q4&15]
+		f0, f1, f2, f3, f4, f5, f6, f7 := int(f[0]), int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), int(f[7])
+		base := x0q4 >> 4
+		for y := range h {
+			s := src[srcOff+y*srcStride+base : srcOff+y*srcStride+base+w+7]
+			d := dst[dstOff+y*dstStride : dstOff+y*dstStride+w]
+			for x := range d {
+				p := s[x : x+8 : x+8]
+				sum := int(p[0])*f0 + int(p[1])*f1 + int(p[2])*f2 + int(p[3])*f3 +
+					int(p[4])*f4 + int(p[5])*f5 + int(p[6])*f6 + int(p[7])*f7
+				d[x] = T(min(max((sum+64)>>7, 0), maxV))
+			}
+		}
+
+		return
+	}
 	for y := range h {
 		xq4 := x0q4
 		s := src[srcOff+y*srcStride:]
 		d := dst[dstOff+y*dstStride : dstOff+y*dstStride+w]
 		for x := range d {
-			p := s[xq4>>4:]
+			p := s[xq4>>4 : xq4>>4+8]
 			f := &kernel[xq4&15]
 			sum := int(p[0])*int(f[0]) + int(p[1])*int(f[1]) + int(p[2])*int(f[2]) + int(p[3])*int(f[3]) +
 				int(p[4])*int(f[4]) + int(p[5])*int(f[5]) + int(p[6])*int(f[6]) + int(p[7])*int(f[7])
@@ -60,17 +77,24 @@ func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dst
 func convolveVert[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, y0q4, ystep, w, h, maxV int) {
 	srcOff -= 3 * srcStride
-	for x := range w {
-		yq4 := y0q4
-		for y := range h {
-			o := srcOff + (yq4>>4)*srcStride + x
-			f := &kernel[yq4&15]
-			sum := 0
-			for k := range 8 {
-				sum += int(src[o+k*srcStride]) * int(f[k])
-			}
-			dst[dstOff+y*dstStride+x] = T(min(max((sum+64)>>7, 0), maxV))
-			yq4 += ystep
+	for y := range h {
+		yq4 := y0q4 + y*ystep
+		o := srcOff + (yq4>>4)*srcStride
+		f := &kernel[yq4&15]
+		f0, f1, f2, f3, f4, f5, f6, f7 := int(f[0]), int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), int(f[7])
+		r0 := src[o : o+w]
+		r1 := src[o+srcStride : o+srcStride+w]
+		r2 := src[o+2*srcStride : o+2*srcStride+w]
+		r3 := src[o+3*srcStride : o+3*srcStride+w]
+		r4 := src[o+4*srcStride : o+4*srcStride+w]
+		r5 := src[o+5*srcStride : o+5*srcStride+w]
+		r6 := src[o+6*srcStride : o+6*srcStride+w]
+		r7 := src[o+7*srcStride : o+7*srcStride+w]
+		d := dst[dstOff+y*dstStride : dstOff+y*dstStride+w]
+		for x := range d {
+			sum := int(r0[x])*f0 + int(r1[x])*f1 + int(r2[x])*f2 + int(r3[x])*f3 +
+				int(r4[x])*f4 + int(r5[x])*f5 + int(r6[x])*f6 + int(r7[x])*f7
+			d[x] = T(min(max((sum+64)>>7, 0), maxV))
 		}
 	}
 }

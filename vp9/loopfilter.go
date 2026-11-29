@@ -113,11 +113,11 @@ func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, pass, row, col, s
 			}
 			blockEdge := false
 			if pass == 0 {
-				blockEdge = x%(8*int(num8x8Wide[sbSize])) == 0
+				blockEdge = x&(8*int(num8x8Wide[sbSize])-1) == 0
 			} else {
-				blockEdge = y%(8*int(num8x8High[sbSize])) == 0
+				blockEdge = y&(8*int(num8x8High[sbSize])-1) == 0
 			}
-			txEdge := edge%(1<<txSz) == 0
+			txEdge := edge&(1<<txSz-1) == 0
 			if pass == 1 && ssX == 1 && miCols&1 != 0 && edge&1 != 0 && x+8 >= miCols*8 {
 				txEdge = false
 			}
@@ -126,7 +126,7 @@ func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, pass, row, col, s
 				continue
 			}
 			base := min(tx16x16, txSz)
-			if txSz == tx4x4 && edge%8 == 0 {
+			if txSz == tx4x4 && edge&7 == 0 {
 				base = tx8x8
 			}
 			size := base
@@ -159,10 +159,14 @@ func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, pass, row, col, s
 			blim := int(d.lfInfo.blimit[lvl]) << shift
 			thr := (lvl >> 4) << shift
 			off := py*stride + px
-			for k := range n {
-				filterSample(buf, off+k*along, step, size, lim, blim, thr, bd)
-			}
+			filterRun(buf, off, along, n, step, size, lim, blim, thr, bd)
 		}
+	}
+}
+
+func filterRun[T pixel](buf []T, off, along, n, s, size, lim, blim, thr, bd int) {
+	for k := range n {
+		filterSample(buf, off+k*along, s, size, lim, blim, thr, bd)
 	}
 }
 
@@ -210,21 +214,20 @@ func filterSample[T pixel](buf []T, o, s, size, lim, blim, thr, bd int) {
 	}
 	half := 0x80 << (bd - 8)
 	lo, hi := -(1 << (bd - 1)), (1<<(bd-1))-1
-	clamp := func(v int) int { return min(max(v, lo), hi) }
 	ps1, ps0, qs0, qs1 := p1-half, p0-half, q0-half, q1-half
 	hev := abs(p1-p0) > thr || abs(q1-q0) > thr
 	f := 0
 	if hev {
-		f = clamp(ps1 - qs1)
+		f = min(max(ps1-qs1, lo), hi)
 	}
-	f = clamp(f + 3*(qs0-ps0))
-	f1 := clamp(f+4) >> 3
-	f2 := clamp(f+3) >> 3
-	buf[o] = T(clamp(qs0-f1) + half)
-	buf[o-s] = T(clamp(ps0+f2) + half)
+	f = min(max(f+3*(qs0-ps0), lo), hi)
+	f1 := min(max(f+4, lo), hi) >> 3
+	f2 := min(max(f+3, lo), hi) >> 3
+	buf[o] = T(min(max(qs0-f1, lo), hi) + half)
+	buf[o-s] = T(min(max(ps0+f2, lo), hi) + half)
 	if !hev {
 		f = (f1 + 1) >> 1
-		buf[o+s] = T(clamp(qs1-f) + half)
-		buf[o-2*s] = T(clamp(ps1+f) + half)
+		buf[o+s] = T(min(max(qs1-f, lo), hi) + half)
+		buf[o-2*s] = T(min(max(ps1+f, lo), hi) + half)
 	}
 }

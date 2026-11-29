@@ -92,11 +92,31 @@ func inverseTransform[T pixel](coef []int32, dst []T, off, stride int, tx int, t
 		rowFn, colFn = idct32, idct32
 		shift = 6
 	}
+	if txType == dctDct && eob == 1 {
+		v := wrap(roundShift(int64(coef[0]) * cospi16))
+		v = wrap(roundShift(v * cospi16))
+		v = (v + (1 << (shift - 1))) >> shift
+		for j := range n {
+			row := dst[off+j*stride : off+j*stride+n]
+			for i := range row {
+				row[i] = clipAdd(row[i], v, maxV)
+			}
+		}
+
+		return
+	}
 	var out [32 * 32]int64
 	var in, res [32]int64
 	rows := n
-	if txType == dctDct && eob <= 1 {
-		rows = 1
+	if txType == dctDct {
+		switch {
+		case n == 8 && eob <= 12, n == 16 && eob <= 10:
+			rows = 4
+		case n == 16 && eob <= 38, n == 32 && eob <= 34:
+			rows = 8
+		case n == 32 && eob <= 135:
+			rows = 16
+		}
 	}
 	for i := range rows {
 		r := coef[i*n : i*n+n]
