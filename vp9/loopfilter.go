@@ -74,9 +74,7 @@ func loopFilterFrame[T pixel](d *Decoder, planes [3][]T, bd, workers int) {
 			if plane > 0 {
 				ssX, ssY = fb.ssX, fb.ssY
 			}
-			for pass := range 2 {
-				loopFilterSB(d, planes[plane], fb.stride[plane], plane, pass, r*8, c*8, ssX, ssY, bd)
-			}
+			loopFilterSB(d, planes[plane], fb.stride[plane], plane, r*8, c*8, ssX, ssY, bd)
 		}
 	}
 	workers = min(workers, rows)
@@ -126,90 +124,101 @@ func loopFilterFrame[T pixel](d *Decoder, planes [3][]T, bd, workers int) {
 	wg.Wait()
 }
 
-func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, pass, row, col, ssX, ssY, bd int) {
-	sub := ssX
-	edgeLen := 64 >> ssY
-	if pass == 1 {
-		sub = ssY
-		edgeLen = 64 >> ssX
-	}
+type lfCell struct {
+	lvl  uint8
+	tx   uint8
+	filt bool
+	bmx  int
+	bmy  int
+}
+
+func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, row, col, ssX, ssY, bd int) {
 	miRows, miCols := d.miRows, d.miCols
-	for edge := 0; edge < 16>>sub; edge++ {
-		for i := 0; i < edgeLen; i += 8 {
-			var x, y int
-			if pass == 0 {
-				x = col*8 + edge*(4<<ssX)
-				y = row*8 + (i << ssY)
-			} else {
-				x = col*8 + (i << ssX)
-				y = row*8 + edge*(4<<ssY)
-			}
-			if x >= 8*miCols || y >= 8*miRows {
+	cols, rows := 8>>ssX, 8>>ssY
+	var cells [64]lfCell
+	for cr := range rows {
+		for cc := range cols {
+			c := &cells[cr*cols+cc]
+			r, k := row+cr<<ssY, col+cc<<ssX
+			if r >= miRows || k >= miCols {
 				continue
 			}
-			if pass == 0 && x == 0 || pass == 1 && y == 0 {
-				continue
-			}
-			loopCol := ((x >> 3) >> ssX) << ssX
-			loopRow := ((y >> 3) >> ssY) << ssY
-			mi := d.grid[loopRow*miCols+loopCol]
-			txSz := int(mi.txSize)
+			mi := d.grid[r*miCols+k]
+			c.lvl = d.lfLevels[mi.segID][max(mi.ref[0], 0)][modeLFLut[mi.mode]]
+			c.tx = mi.txSize
 			if plane > 0 {
-				txSz = uvTxSize(mi, ssX, ssY)
+				c.tx = uint8(uvTxSize(mi, ssX, ssY))
 			}
-			sbSize := int(mi.sbType)
-			if sub == 1 {
-				sbSize = max(block16x16, sbSize)
+			bs := int(mi.sbType)
+			bx, by := bs, bs
+			if ssX == 1 {
+				bx = max(block16x16, bs)
 			}
-			blockEdge := false
-			if pass == 0 {
-				blockEdge = x&(8*int(num8x8Wide[sbSize])-1) == 0
-			} else {
-				blockEdge = y&(8*int(num8x8High[sbSize])-1) == 0
+			if ssY == 1 {
+				by = max(block16x16, bs)
 			}
-			txEdge := edge&(1<<txSz-1) == 0
-			if pass == 1 && ssX == 1 && miCols&1 != 0 && edge&1 != 0 && x+8 >= miCols*8 {
-				txEdge = false
-			}
-			intra := mi.ref[0] <= refIntra
-			if !blockEdge && !(txEdge && (intra || !mi.skip)) {
-				continue
-			}
-			base := min(tx16x16, txSz)
-			if txSz == tx4x4 && edge&7 == 0 {
-				base = tx8x8
-			}
-			size := base
-			if base == tx16x16 && (pass == 0 && ssX == 1 && x>>3 == miCols-1 || pass == 1 && ssY == 1 && y>>3 == miRows-1) {
-				size = tx8x8
-			}
-			lvl := int(d.lfLevels[mi.segID][max(mi.ref[0], 0)][modeLFLut[mi.mode]])
-			if lvl == 0 {
-				continue
-			}
-			n := 0
-			for k := range 8 {
+			c.bmx = 8*int(num8x8Wide[bx]) - 1
+			c.bmy = 8*int(num8x8High[by]) - 1
+			c.filt = mi.ref[0] <= refIntra || !mi.skip
+		}
+	}
+	shift := bd - 8
+	for pass := range 2 {
+		edges, runs := 16>>ssX, rows
+		if pass == 1 {
+			edges, runs = 16>>ssY, cols
+		}
+		for edge := range edges {
+			for j := range runs {
+				var x, y int
+				var c *lfCell
 				if pass == 0 {
-					if row*8+((i+k)<<ssY) >= 8*miRows {
-						break
-					}
-				} else if col*8+((i+k)<<ssX) >= 8*miCols {
-					break
+					x = col*8 + edge*(4<<ssX)
+					y = row*8 + (j << (3 + ssY))
+					c = &cells[j*cols+edge>>1]
+				} else {
+					x = col*8 + (j << (3 + ssX))
+					y = row*8 + edge*(4<<ssY)
+					c = &cells[(edge>>1)*cols+j]
 				}
-				n++
+				if c.lvl == 0 || x >= 8*miCols || y >= 8*miRows || pass == 0 && x == 0 || pass == 1 && y == 0 {
+					continue
+				}
+				txSz := int(c.tx)
+				blockEdge := false
+				if pass == 0 {
+					blockEdge = x&c.bmx == 0
+				} else {
+					blockEdge = y&c.bmy == 0
+				}
+				txEdge := edge&(1<<txSz-1) == 0
+				if pass == 1 && ssX == 1 && miCols&1 != 0 && edge&1 != 0 && x+8 >= miCols*8 {
+					txEdge = false
+				}
+				if !blockEdge && !(txEdge && c.filt) {
+					continue
+				}
+				size := min(tx16x16, txSz)
+				if txSz == tx4x4 && edge&7 == 0 {
+					size = tx8x8
+				}
+				if size == tx16x16 && (pass == 0 && ssX == 1 && x>>3 == miCols-1 || pass == 1 && ssY == 1 && y>>3 == miRows-1) {
+					size = tx8x8
+				}
+				var n, step, along int
+				if pass == 0 {
+					n = min(8, (8*miRows-y+(1<<ssY)-1)>>ssY)
+					step, along = 1, stride
+				} else {
+					n = min(8, (8*miCols-x+(1<<ssX)-1)>>ssX)
+					step, along = stride, 1
+				}
+				lvl := int(c.lvl)
+				lim := int(d.lfInfo.limit[lvl]) << shift
+				blim := int(d.lfInfo.blimit[lvl]) << shift
+				thr := (lvl >> 4) << shift
+				filterRun(buf, (y>>ssY)*stride+x>>ssX, along, n, step, size, lim, blim, thr, bd)
 			}
-			px := (x >> ssX)
-			py := (y >> ssY)
-			step, along := 1, stride
-			if pass == 1 {
-				step, along = stride, 1
-			}
-			shift := bd - 8
-			lim := int(d.lfInfo.limit[lvl]) << shift
-			blim := int(d.lfInfo.blimit[lvl]) << shift
-			thr := (lvl >> 4) << shift
-			off := py*stride + px
-			filterRun(buf, off, along, n, step, size, lim, blim, thr, bd)
 		}
 	}
 }

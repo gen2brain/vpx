@@ -69,7 +69,7 @@ func clipAdd[T pixel](d T, v int64, maxV int) T {
 	return T(min(max(int(d)+int(int32(v)), 0), maxV))
 }
 
-func inverseTransform[T pixel](coef []int32, dst []T, off, stride int, tx int, txType uint8, eob int, lossless bool, bd int) {
+func inverseTransform[T pixel](coef []int32, out *[32 * 32]int64, dst []T, off, stride int, tx int, txType uint8, eob int, lossless bool, bd int) {
 	maxV := (1 << bd) - 1
 	if lossless {
 		iwht4x4(coef, dst, off, stride, eob, maxV)
@@ -105,7 +105,6 @@ func inverseTransform[T pixel](coef []int32, dst []T, off, stride int, tx int, t
 
 		return
 	}
-	var out [32 * 32]int64
 	var in, res [32]int64
 	rows := n
 	if txType == dctDct {
@@ -125,16 +124,26 @@ func inverseTransform[T pixel](coef []int32, dst []T, off, stride int, tx int, t
 			in[j] = int64(v)
 			nz = nz || v != 0
 		}
-		if !nz {
+		o := out[i*n : i*n+n]
+		if !nz || bd > 8 && invalidInput(in[:n]) {
+			clear(o)
+
 			continue
 		}
-		rowFn(in[:n], out[i*n:i*n+n])
+		rowFn(in[:n], o)
+	}
+	if rows < n {
+		clear(out[rows*n : n*n])
 	}
 	for i := range n {
 		for j := range n {
 			in[j] = out[j*n+i]
 		}
-		colFn(in[:n], res[:n])
+		if bd > 8 && invalidInput(in[:n]) {
+			clear(res[:n])
+		} else {
+			colFn(in[:n], res[:n])
+		}
 		for j := range n {
 			p := off + j*stride + i
 			dst[p] = clipAdd(dst[p], (res[j]+(1<<(shift-1)))>>shift, maxV)

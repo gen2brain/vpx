@@ -42,6 +42,7 @@ type tile struct {
 	maxBlocksHigh int
 
 	coef       [32 * 32]int32
+	txOut      [32 * 32]int64
 	tokenCache [1024]uint8
 	edge8      intraEdge[uint8]
 	edge16     intraEdge[uint16]
@@ -424,7 +425,7 @@ func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[
 					}
 					eob := t.decodeBlockTokens(plane, row, col, tx, sc)
 					if eob > 0 {
-						inverseTransform(t.coef[:], planes[plane], off, stride, tx, txType, eob, lossless, bd)
+						inverseTransform(t.coef[:], &t.txOut, planes[plane], off, stride, tx, txType, eob, lossless, bd)
 						t.clearCoef(sc, eob)
 					}
 				}
@@ -456,7 +457,7 @@ func reconBlock[T pixel](t *tile, planes [3][]T, mc *mcScratch[T], e *intraEdge[
 				eob := t.decodeBlockTokens(plane, row, col, tx, sc)
 				if eob > 0 {
 					off := (by+row*4)*stride + bx + col*4
-					inverseTransform(t.coef[:], planes[plane], off, stride, tx, dctDct, eob, lossless, bd)
+					inverseTransform(t.coef[:], &t.txOut, planes[plane], off, stride, tx, dctDct, eob, lossless, bd)
 					t.clearCoef(sc, eob)
 				}
 				eobTotal += eob

@@ -5,10 +5,6 @@ package vp9
 func idct4(input, output []int64) {
 	var step [4]int64
 	var temp1, temp2 int64
-	if invalidInput(input[:4]) {
-		clear(output[:4])
-		return
-	}
 	temp1 = (input[0] + input[2]) * cospi16
 	temp2 = (input[0] - input[2]) * cospi16
 	step[0] = wrap(roundShift(temp1))
@@ -29,10 +25,6 @@ func iadst4(input, output []int64) {
 	x1 := input[1]
 	x2 := input[2]
 	x3 := input[3]
-	if invalidInput(input[:4]) {
-		clear(output[:4])
-		return
-	}
 	if x0|x1|x2|x3 == 0 {
 		clear(output[:4])
 		return
@@ -58,10 +50,6 @@ func iadst4(input, output []int64) {
 func idct8(input, output []int64) {
 	var step1, step2 [8]int64
 	var temp1, temp2 int64
-	if invalidInput(input[:8]) {
-		clear(output[:8])
-		return
-	}
 	step1[0] = input[0]
 	step1[2] = input[4]
 	step1[1] = input[2]
@@ -105,10 +93,6 @@ func iadst8(input, output []int64) {
 	x5 := input[4]
 	x6 := input[1]
 	x7 := input[6]
-	if invalidInput(input[:8]) {
-		clear(output[:8])
-		return
-	}
 	if x0|x1|x2|x3|x4|x5|x6|x7 == 0 {
 		clear(output[:8])
 		return
@@ -166,10 +150,6 @@ func iadst8(input, output []int64) {
 func idct16(input, output []int64) {
 	var step1, step2 [16]int64
 	var temp1, temp2 int64
-	if invalidInput(input[:16]) {
-		clear(output[:16])
-		return
-	}
 	step1[0] = input[0/2]
 	step1[1] = input[16/2]
 	step1[2] = input[8/2]
@@ -329,10 +309,6 @@ func iadst16(input, output []int64) {
 	x13 := input[12]
 	x14 := input[1]
 	x15 := input[14]
-	if invalidInput(input[:16]) {
-		clear(output[:16])
-		return
-	}
 	if x0|x1|x2|x3|x4|x5|x6|x7|x8|x9|x10|x11|x12|x13|x14|x15 == 0 {
 		clear(output[:16])
 		return
@@ -470,10 +446,6 @@ func iadst16(input, output []int64) {
 func idct32(input, output []int64) {
 	var step1, step2 [32]int64
 	var temp1, temp2 int64
-	if invalidInput(input[:32]) {
-		clear(output[:32])
-		return
-	}
 	step1[0] = input[0]
 	step1[1] = input[16]
 	step1[2] = input[8]
