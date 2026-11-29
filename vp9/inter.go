@@ -19,10 +19,10 @@ func convolve[T pixel](s *mcScratch[T], src []T, srcOff, srcStride int, dst []T,
 		for y := range h {
 			copy(out[outOff+y*outStride:outOff+y*outStride+w], src[srcOff+y*srcStride:])
 		}
-	case xstep == 16 && ystep == 16 && x0q4 == 0:
-		convolveVert(src, srcOff, srcStride, out, outOff, outStride, kernel, y0q4, ystep, w, h, maxV)
-	case xstep == 16 && ystep == 16 && y0q4 == 0:
+	case ystep == 16 && y0q4 == 0:
 		convolveHoriz(src, srcOff, srcStride, out, outOff, outStride, kernel, x0q4, xstep, w, h, maxV)
+	case xstep == 16 && x0q4 == 0:
+		convolveVert(src, srcOff, srcStride, out, outOff, outStride, kernel, y0q4, ystep, w, h, maxV)
 	default:
 		ih := (((h-1)*ystep + y0q4) >> 4) + 8
 		convolveHoriz(src, srcOff-3*srcStride, srcStride, s.temp[:], 0, 64, kernel, x0q4, xstep, w, ih, maxV)

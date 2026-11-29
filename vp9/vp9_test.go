@@ -334,3 +334,27 @@ func TestFrameCountsAreUint32(t *testing.T) {
 	}
 	walk(reflect.TypeOf(frameCounts{}))
 }
+
+func TestOneAxisScaledReference(t *testing.T) {
+	const w, h = 128, 128
+	ref := make([]uint8, w*h)
+	for i := range ref {
+		ref[i] = uint8(i * 7)
+	}
+	dst := make([]uint8, 64*64)
+	var s mcScratch[uint8]
+	for _, c := range []struct{ rw, rh int }{{2 * w, h}, {w, 2 * h}} {
+		var rb refBuf
+		rb.setup(c.rw, c.rh, w, h)
+		for _, at := range [][2]int{{0, 0}, {0, 15}, {15, 0}, {15, 15}} {
+			a := interArgs{
+				bw: 64, bh: 64, x: 0, y: 0, w: 64, h: 64,
+				miX: at[1] * 8, miY: at[0] * 8,
+				toLeft: -at[1] * 64, toTop: -at[0] * 64,
+				toRight: (16 - 8 - at[1]) * 64, toBot: (16 - 8 - at[0]) * 64,
+				ref: &rb,
+			}
+			buildInterPredictor(&s, &a, ref, w, w, h, dst, 0, 64, filterKernels[0], 255)
+		}
+	}
+}
