@@ -1,0 +1,60 @@
+//go:build amd64 && !noasm
+
+#include "textflag.h"
+
+// func tr8x8SSE(dst *byte, dStride int, src *byte, sStride int)
+TEXT ·tr8x8SSE(SB), NOSPLIT, $0-32
+	MOVQ dst+0(FP), DI
+	MOVQ dStride+8(FP), DX
+	MOVQ src+16(FP), SI
+	MOVQ sStride+24(FP), BX
+
+	MOVQ (SI), X0
+	ADDQ BX, SI
+	MOVQ (SI), X1
+	ADDQ BX, SI
+	MOVQ (SI), X2
+	ADDQ BX, SI
+	MOVQ (SI), X3
+	ADDQ BX, SI
+	MOVQ (SI), X4
+	ADDQ BX, SI
+	MOVQ (SI), X5
+	ADDQ BX, SI
+	MOVQ (SI), X6
+	ADDQ BX, SI
+	MOVQ (SI), X7
+
+	PUNPCKLBW X1, X0
+	PUNPCKLBW X3, X2
+	PUNPCKLBW X5, X4
+	PUNPCKLBW X7, X6
+	MOVO      X0, X1
+	PUNPCKLWL X2, X0
+	PUNPCKHWL X2, X1
+	MOVO      X4, X3
+	PUNPCKLWL X6, X4
+	PUNPCKHWL X6, X3
+	MOVO      X0, X5
+	PUNPCKLLQ X4, X0
+	PUNPCKHLQ X4, X5
+	MOVO      X1, X6
+	PUNPCKLLQ X3, X1
+	PUNPCKHLQ X3, X6
+
+	MOVQ   X0, (DI)
+	ADDQ   DX, DI
+	MOVHPS X0, (DI)
+	ADDQ   DX, DI
+	MOVQ   X5, (DI)
+	ADDQ   DX, DI
+	MOVHPS X5, (DI)
+	ADDQ   DX, DI
+	MOVQ   X1, (DI)
+	ADDQ   DX, DI
+	MOVHPS X1, (DI)
+	ADDQ   DX, DI
+	MOVQ   X6, (DI)
+	ADDQ   DX, DI
+	MOVHPS X6, (DI)
+	RET

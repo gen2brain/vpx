@@ -19,7 +19,11 @@ func lf8SSE(p *byte, s, lim, blim, thr int)
 //go:noescape
 func lf16SSE(p *byte, s, lim, blim, thr int)
 
+//go:noescape
+func tr8x8SSE(dst *byte, dStride int, src *byte, sStride int)
+
 func dspInit() {
+	tr8x8Asm = tr8x8SSE
 	lfAsm = [3]func(p *byte, s, lim, blim, thr int){lf4SSE, lf8SSE, lf16SSE}
 	conv8Asm = func(dst []byte, dOff, dStride int, src []byte, sOff, sStride, step, w, h int, f *[8]int16) {
 		if w >= 16 && cpu.AVX2 {

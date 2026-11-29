@@ -1,9 +1,6 @@
 package vp9
 
-import (
-	"encoding/binary"
-	"unsafe"
-)
+var tr8x8Asm func(dst *byte, dStride int, src *byte, sStride int)
 
 var lfAsm [3]func(p *byte, s, lim, blim, thr int)
 
@@ -17,38 +14,6 @@ func conv8Fits(dst []byte, dOff, dStride int, src []byte, sOff, sStride, step, w
 	need := (w + 15) &^ 15
 
 	return sOff >= 0 && dOff >= 0 && len(src)-sOff >= (h-1)*sStride+7*step+need && len(dst)-dOff >= (h-1)*dStride+w
-}
-
-func transpose8(r *[8]uint64) {
-	for i := 0; i < 8; i += 2 {
-		t := (r[i]>>8 ^ r[i+1]) & 0x00ff00ff00ff00ff
-		r[i+1] ^= t
-		r[i] ^= t << 8
-	}
-	for i := range 8 {
-		if i&2 == 0 {
-			t := (r[i]>>16 ^ r[i+2]) & 0x0000ffff0000ffff
-			r[i+2] ^= t
-			r[i] ^= t << 16
-		}
-	}
-	for i := range 4 {
-		t := (r[i]>>32 ^ r[i+4]) & 0x00000000ffffffff
-		r[i+4] ^= t
-		r[i] ^= t << 32
-	}
-}
-
-func loadRows(r *[8]uint64, buf []byte, off, stride int) {
-	for i := range r {
-		r[i] = binary.LittleEndian.Uint64(buf[off+i*stride:])
-	}
-}
-
-func storeRows(r *[8]uint64, buf []byte, off, stride int) {
-	for i := range r {
-		binary.LittleEndian.PutUint64(buf[off+i*stride:], r[i])
-	}
 }
 
 func filterRun8(buf []byte, off, along, s, size, lim, blim, thr int) bool {
@@ -71,29 +36,20 @@ func filterRun8(buf []byte, off, along, s, size, lim, blim, thr int) bool {
 	if off-taps < 0 || off+7*along+taps > len(buf) {
 		return false
 	}
-	var t [16]uint64
-	lo := (*[8]uint64)(t[:8])
-	hi := (*[8]uint64)(t[8:])
+	var b [128]byte
+	tr := tr8x8Asm
 	if taps == 4 {
-		loadRows(lo, buf, off-4, along)
-		transpose8(lo)
-		b := (*[64]byte)(unsafe.Pointer(lo))
+		tr(&b[0], 8, &buf[off-4], along)
 		k(&b[32], 8, lim, blim, thr)
-		transpose8(lo)
-		storeRows(lo, buf, off-4, along)
+		tr(&buf[off-4], along, &b[0], 8)
 
 		return true
 	}
-	loadRows(lo, buf, off-8, along)
-	loadRows(hi, buf, off, along)
-	transpose8(lo)
-	transpose8(hi)
-	b := (*[128]byte)(unsafe.Pointer(&t))
+	tr(&b[0], 8, &buf[off-8], along)
+	tr(&b[64], 8, &buf[off], along)
 	k(&b[64], 8, lim, blim, thr)
-	transpose8(lo)
-	transpose8(hi)
-	storeRows(lo, buf, off-8, along)
-	storeRows(hi, buf, off, along)
+	tr(&buf[off-8], along, &b[0], 8)
+	tr(&buf[off], along, &b[64], 8)
 
 	return true
 }
