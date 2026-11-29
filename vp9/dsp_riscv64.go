@@ -47,7 +47,25 @@ func lf8wRVV(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
 //go:noescape
 func lf16wRVV(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
 
+//go:noescape
+func idct8RVVW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func iadst8RVVW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func idct16RVVW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func iadst16RVVW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func idct32RVVW(in, out *int64, n int, tmp *int64)
+
 func dspInit() {
+	itxwAsm = [3][2]itxwKernel{{idct8RVVW, iadst8RVVW}, {idct16RVVW, iadst16RVVW}, {idct32RVVW, idct32RVVW}}
+	itxwLanes = 2
+
 	tr8x8wAsm = tr8x8wRVV
 	lfwAsm = [3]func(p *uint16, s, lim, blim, thr, half, lo, hi, one int){lf4wRVV, lf8wRVV, lf16wRVV}
 

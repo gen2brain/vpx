@@ -9,9 +9,92 @@ var (
 	itxLanes int
 )
 
+type itxwKernel func(in, out *int64, n int, tmp *int64)
+
+var (
+	itxwAsm   [3][2]itxwKernel
+	itxwLanes int
+)
+
 type txScratch struct {
-	a, b [32 * 32]int32
-	tmp  [512 * 8]int32
+	a, b  [32 * 32]int32
+	tmp   [512 * 8]int32
+	a64   [32 * 32]int64
+	b64   [32 * 32]int64
+	tmp64 [512 * 4]int64
+}
+
+const txValidRange = 1 << 25
+
+func validTx(v []int64) bool {
+	for _, x := range v {
+		if x >= txValidRange || x <= -txValidRange {
+			return false
+		}
+	}
+
+	return true
+}
+
+func inverseTransform16(coef []int32, s *txScratch, dst []uint16, off, stride, tx int, txType uint8, rows, bd int) bool {
+	if tx == tx4x4 || itxwAsm[0][0] == nil {
+		return false
+	}
+	n := 4 << tx
+	for _, v := range coef[:rows*n] {
+		if v >= txValidRange || v <= -txValidRange {
+			return false
+		}
+	}
+	rowK, colK := itxwAsm[tx-1][txType>>1&1], itxwAsm[tx-1][txType&1]
+	l := itxwLanes
+	groups := (rows + l - 1) / l
+	a, b := &s.a64, &s.b64
+	for j := range n {
+		row := a[j*n : j*n+groups*l]
+		for r := range row {
+			if r < rows {
+				row[r] = int64(coef[r*n+j])
+			} else {
+				row[r] = 0
+			}
+		}
+	}
+	for g := range groups {
+		rowK(&a[g*l], &b[g*l], n, &s.tmp64[0])
+	}
+	for r := range n {
+		row := a[r*n : r*n+n]
+		if r >= groups*l {
+			clear(row)
+
+			continue
+		}
+		for j := range row {
+			row[j] = b[j*n+r]
+		}
+	}
+	if !validTx(a[:n*n]) {
+		return false
+	}
+	for g := range n / l {
+		colK(&a[g*l], &b[g*l], n, &s.tmp64[0])
+	}
+	shift := uint(4 + tx)
+	if tx == tx32x32 {
+		shift = 6
+	}
+	rnd := int64(1) << (shift - 1)
+	maxV := int64(1)<<bd - 1
+	for j := range n {
+		d := dst[off+j*stride : off+j*stride+n]
+		f := b[j*n : j*n+n]
+		for i := range d {
+			d[i] = uint16(min(max(int64(d[i])+(int64(int32(f[i]))+rnd)>>shift, 0), maxV))
+		}
+	}
+
+	return true
 }
 
 func inverseTransform8(coef []int32, s *txScratch, dst []uint8, off, stride, tx int, txType uint8, rows int) bool {

@@ -47,7 +47,25 @@ func lf8wNEON(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
 //go:noescape
 func lf16wNEON(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
 
+//go:noescape
+func idct8NEONW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func iadst8NEONW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func idct16NEONW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func iadst16NEONW(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func idct32NEONW(in, out *int64, n int, tmp *int64)
+
 func dspInit() {
+	itxwAsm = [3][2]itxwKernel{{idct8NEONW, iadst8NEONW}, {idct16NEONW, iadst16NEONW}, {idct32NEONW, idct32NEONW}}
+	itxwLanes = 2
+
 	tr8x8wAsm = tr8x8wNEON
 	lfwAsm = [3]func(p *uint16, s, lim, blim, thr, half, lo, hi, one int){lf4wNEON, lf8wNEON, lf16wNEON}
 

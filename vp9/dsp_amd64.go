@@ -55,6 +55,21 @@ func lf8wSSE(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
 //go:noescape
 func lf16wSSE(p *uint16, s, lim, blim, thr, half, lo, hi, one int)
 
+//go:noescape
+func idct8AVX2W(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func iadst8AVX2W(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func idct16AVX2W(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func iadst16AVX2W(in, out *int64, n int, tmp *int64)
+
+//go:noescape
+func idct32AVX2W(in, out *int64, n int, tmp *int64)
+
 func dspInit() {
 	tr8x8wAsm = tr8x8wSSE
 	lfwAsm = [3]func(p *uint16, s, lim, blim, thr, half, lo, hi, one int){lf4wSSE, lf8wSSE, lf16wSSE}
@@ -69,6 +84,8 @@ func dspInit() {
 	}
 
 	if cpu.AVX2 {
+		itxwAsm = [3][2]itxwKernel{{idct8AVX2W, iadst8AVX2W}, {idct16AVX2W, iadst16AVX2W}, {idct32AVX2W, idct32AVX2W}}
+		itxwLanes = 4
 		itxAsm = [3][2]itxKernel{{idct8AVX2, iadst8AVX2}, {idct16AVX2, iadst16AVX2}, {idct32AVX2, idct32AVX2}}
 		itxLanes = 8
 	}

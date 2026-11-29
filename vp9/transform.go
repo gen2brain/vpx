@@ -116,8 +116,15 @@ func inverseTransform[T pixel](coef []int32, out *[32 * 32]int64, scratch *txScr
 			rows = 16
 		}
 	}
-	if s, ok := any(dst).([]uint8); ok && bd == 8 && inverseTransform8(coef, scratch, s, off, stride, tx, txType, rows) {
-		return
+	switch d := any(dst).(type) {
+	case []uint8:
+		if bd == 8 && inverseTransform8(coef, scratch, d, off, stride, tx, txType, rows) {
+			return
+		}
+	case []uint16:
+		if inverseTransform16(coef, scratch, d, off, stride, tx, txType, rows, bd) {
+			return
+		}
 	}
 	var in, res [32]int64
 	for i := range rows {

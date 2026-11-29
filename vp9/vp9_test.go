@@ -453,3 +453,38 @@ func TestLoopFilterWordKernelsMatchScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestTransformWideKernelsMatchScalar(t *testing.T) {
+	if itxwAsm[0][0] == nil {
+		t.Skip("no kernel compiled in")
+	}
+	r := rand.New(rand.NewPCG(11, 12))
+	scalar := [3][2]tx1d{{idct8, iadst8}, {idct16, iadst16}, {idct32, idct32}}
+	var s txScratch
+	l := itxwLanes
+	for iter := range 4000 {
+		tx := r.IntN(3)
+		kind := r.IntN(2)
+		n := 8 << tx
+		amp := []int{16, 1024, 1 << 16, 1 << 19}[r.IntN(4)]
+		for i := range n * n {
+			s.a64[i] = 0
+			if r.IntN(3) == 0 {
+				s.a64[i] = int64(r.IntN(2*amp) - amp)
+			}
+		}
+		itxwAsm[tx][kind](&s.a64[0], &s.b64[0], n, &s.tmp64[0])
+		var in, out [32]int64
+		for c := range l {
+			for j := range n {
+				in[j] = s.a64[j*n+c]
+			}
+			scalar[tx][kind](in[:n], out[:n])
+			for j := range n {
+				if out[j] != s.b64[j*n+c] {
+					t.Fatalf("iter %d: n=%d kind %d lane %d row %d: %d, want %d", iter, n, kind, c, j, s.b64[j*n+c], out[j])
+				}
+			}
+		}
+	}
+}
