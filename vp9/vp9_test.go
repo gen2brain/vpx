@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,4 +186,53 @@ func FuzzDecode(f *testing.F) {
 		d.Send(b)
 		d.Flush()
 	})
+}
+
+func TestConv8KernelMatchesScalar(t *testing.T) {
+	if conv8Asm == nil {
+		t.Skip("no kernel compiled in")
+	}
+	const stride = 96
+	r := rand.New(rand.NewPCG(1, 2))
+	src := make([]byte, stride*96)
+	want := make([]byte, stride*80)
+	got := make([]byte, stride*80)
+	for iter := range 20000 {
+		for i := range src {
+			src[i] = uint8(r.IntN(256))
+		}
+		if iter%3 == 0 {
+			for i := range src {
+				src[i] = []uint8{0, 255}[r.IntN(2)]
+			}
+		}
+		for i := range want {
+			want[i] = uint8(r.IntN(256))
+		}
+		copy(got, want)
+		w := []int{4, 8, 16, 32, 64}[r.IntN(5)]
+		h := 1 + r.IntN(64)
+		k := filterKernels[r.IntN(4)]
+		phase := 1 + r.IntN(15)
+		f := &k[phase]
+		step := 1
+		if iter&1 == 1 {
+			step = stride
+		}
+		sOff := r.IntN(stride - w - 8)
+		dOff := r.IntN(stride - w)
+		for y := range h {
+			for x := range w {
+				sum := 0
+				for j := range 8 {
+					sum += int(src[sOff+y*stride+x+j*step]) * int(f[j])
+				}
+				want[dOff+y*stride+x] = uint8(min(max((sum+64)>>7, 0), 255))
+			}
+		}
+		conv8Asm(got, dOff, stride, src, sOff, stride, step, w, h, f)
+		if !bytes.Equal(want, got) {
+			t.Fatalf("iter %d: w=%d h=%d step=%d phase %d: kernel differs from scalar", iter, w, h, step, phase)
+		}
+	}
 }

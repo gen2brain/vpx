@@ -42,6 +42,9 @@ func convolve[T pixel](s *mcScratch[T], src []T, srcOff, srcStride int, dst []T,
 func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, x0q4, xstep, w, h, maxV int) {
 	srcOff -= 3
+	if xstep == 16 && conv8(src, srcOff+x0q4>>4, srcStride, 1, dst, dstOff, dstStride, &kernel[x0q4&15], w, h) {
+		return
+	}
 	if xstep == 16 {
 		f := &kernel[x0q4&15]
 		f0, f1, f2, f3, f4, f5, f6, f7 := int(f[0]), int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), int(f[7])
@@ -77,6 +80,9 @@ func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dst
 func convolveVert[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, y0q4, ystep, w, h, maxV int) {
 	srcOff -= 3 * srcStride
+	if ystep == 16 && conv8(src, srcOff+(y0q4>>4)*srcStride, srcStride, srcStride, dst, dstOff, dstStride, &kernel[y0q4&15], w, h) {
+		return
+	}
 	for y := range h {
 		yq4 := y0q4 + y*ystep
 		o := srcOff + (yq4>>4)*srcStride
@@ -259,4 +265,21 @@ func averageSplitMVs(mi *modeInfo, ssX, ssY, ref, block int) mv {
 	}
 
 	return b[block][ref]
+}
+
+func conv8[T pixel](src []T, sOff, sStride, step int, dst []T, dOff, dStride int, f *[8]int16, w, h int) bool {
+	if conv8Asm == nil {
+		return false
+	}
+	s, ok := any(src).([]uint8)
+	if !ok {
+		return false
+	}
+	d := any(dst).([]uint8)
+	if !conv8Fits(d, dOff, dStride, s, sOff, sStride, step, w, h) {
+		return false
+	}
+	conv8Asm(d, dOff, dStride, s, sOff, sStride, step, w, h, f)
+
+	return true
 }
