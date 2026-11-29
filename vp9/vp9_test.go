@@ -1,0 +1,188 @@
+package vp9
+
+import (
+	"bytes"
+	"crypto/md5"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+var testStreams = map[string]string{
+	"p0.ivf":       "8e6960fbd1e93bd1fff6b81380afc5cd",
+	"rt.ivf":       "8a9a96f982b79a1ac401a805a7d83602",
+	"lossless.ivf": "5588f972f1db60d1c1e30270113ddcc3",
+	"p1.ivf":       "2e04335a979314f020dbbf9d41f01eeb",
+	"p2.ivf":       "ec5a937a8085b8046db277fa77a4af0d",
+	"p3.ivf":       "225b65ef458021feaf5c57c0f087b3e6",
+	"tiles.ivf":    "486d99e8ee2ae32769a6c5c7c5d05bce",
+}
+
+func writePlanes(w io.Writer, p *Picture) {
+	bpp := 1
+	if p.BitDepth > 8 {
+		bpp = 2
+	}
+	for i := range 3 {
+		pw, ph := p.Width, p.Height
+		if i > 0 {
+			if p.Layout == 420 || p.Layout == 422 {
+				pw = (pw + 1) >> 1
+			}
+			if p.Layout == 420 || p.Layout == 440 {
+				ph = (ph + 1) >> 1
+			}
+		}
+		for y := range ph {
+			w.Write(p.Data[i][y*p.Stride[i] : y*p.Stride[i]+pw*bpp])
+		}
+	}
+}
+
+func decodeAll(data []byte, w io.Writer) (int, error) {
+	r, err := NewReader(bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for {
+		p, _, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+		if w != nil {
+			writePlanes(w, p)
+		}
+		n++
+	}
+}
+
+func TestDecodeStreams(t *testing.T) {
+	for name, want := range testStreams {
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := md5.New()
+		n, err := decodeAll(data, h)
+		if err != nil {
+			t.Errorf("%s: %v after %d frames", name, err, n)
+
+			continue
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != want {
+			t.Errorf("%s: md5 %s, want %s (%d frames)", name, got, want, n)
+		}
+	}
+}
+
+func ivfSamples(t testing.TB, data []byte) [][]byte {
+	var out [][]byte
+	p := 32
+	for p+12 <= len(data) {
+		n := int(binary.LittleEndian.Uint32(data[p:]))
+		p += 12
+		if p+n > len(data) {
+			t.Fatal("truncated ivf")
+		}
+		out = append(out, data[p:p+n])
+		p += n
+	}
+
+	return out
+}
+
+func sendAll(samples [][]byte) {
+	var d Decoder
+	for _, s := range samples {
+		d.Send(s)
+		for {
+			p, _ := d.Receive()
+			if p == nil {
+				break
+			}
+			p.Release()
+		}
+	}
+}
+
+func TestMalformedFrames(t *testing.T) {
+	for name := range testStreams {
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples := ivfSamples(t, data)
+		for i := range samples {
+			orig := samples[i]
+			for _, n := range []int{0, 1, 2, 3, 5, 8, 16, len(orig) / 3, len(orig) / 2, len(orig) - 1} {
+				if n < 0 || n >= len(orig) {
+					continue
+				}
+				samples[i] = orig[:n]
+				sendAll(samples)
+			}
+			mut := bytes.Clone(orig)
+			for b := 0; b < len(mut); b += max(1, len(mut)/24) {
+				for bit := range 8 {
+					mut[b] ^= 1 << bit
+					samples[i] = mut
+					sendAll(samples)
+					mut[b] ^= 1 << bit
+				}
+			}
+			samples[i] = orig
+		}
+	}
+}
+
+func TestReaderErrors(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "p0.ivf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{0, 4, 31, 32, 40, len(data) - 1} {
+		decodeAll(data[:n], nil)
+	}
+	bad := bytes.Clone(data)
+	copy(bad[8:], "VP80")
+	if _, err := NewReader(bytes.NewReader(bad)); err == nil {
+		t.Error("VP80 fourcc accepted")
+	}
+}
+
+func TestFrameSizeLimit(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "p0.ivf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Decoder{FrameSizeLimit: 64 * 64}
+	if err := d.Send(ivfSamples(t, data)[0]); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("over the limit: %v", err)
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	for name := range testStreams {
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			f.Fatal(err)
+		}
+		for _, s := range ivfSamples(f, data)[:2] {
+			f.Add(s)
+		}
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		d := Decoder{FrameSizeLimit: 1 << 16}
+		d.Send(b)
+		d.Send(b)
+		d.Flush()
+	})
+}

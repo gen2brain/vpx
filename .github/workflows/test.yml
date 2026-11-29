@@ -63,6 +63,8 @@ jobs:
           target: FuzzEncodeLossy
         - pkg: ./webp/
           target: FuzzEncodeAll
+        - pkg: ./vp9/
+          target: FuzzDecode
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4

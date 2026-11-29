@@ -1,0 +1,238 @@
+package vp9
+
+var filterKernels = [4]*[16][8]int16{&subPelFilters8, &subPelFilters8Smooth, &subPelFilters8Sharp, &bilinearFilters}
+
+type mcScratch[T pixel] struct {
+	border [160 * 160]T
+	temp   [64 * 135]T
+	pred   [64 * 64]T
+}
+
+func convolve[T pixel](s *mcScratch[T], src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
+	kernel *[16][8]int16, x0q4, xstep, y0q4, ystep, w, h int, avg bool, maxV int) {
+	out, outOff, outStride := dst, dstOff, dstStride
+	if avg {
+		out, outOff, outStride = s.pred[:], 0, 64
+	}
+	switch {
+	case xstep == 16 && ystep == 16 && x0q4 == 0 && y0q4 == 0:
+		for y := range h {
+			copy(out[outOff+y*outStride:outOff+y*outStride+w], src[srcOff+y*srcStride:])
+		}
+	case xstep == 16 && ystep == 16 && x0q4 == 0:
+		convolveVert(src, srcOff, srcStride, out, outOff, outStride, kernel, y0q4, ystep, w, h, maxV)
+	case xstep == 16 && ystep == 16 && y0q4 == 0:
+		convolveHoriz(src, srcOff, srcStride, out, outOff, outStride, kernel, x0q4, xstep, w, h, maxV)
+	default:
+		ih := (((h-1)*ystep + y0q4) >> 4) + 8
+		convolveHoriz(src, srcOff-3*srcStride, srcStride, s.temp[:], 0, 64, kernel, x0q4, xstep, w, ih, maxV)
+		convolveVert(s.temp[:], 3*64, 64, out, outOff, outStride, kernel, y0q4, ystep, w, h, maxV)
+	}
+	if avg {
+		for y := range h {
+			d := dst[dstOff+y*dstStride : dstOff+y*dstStride+w]
+			p := s.pred[y*64 : y*64+w]
+			for x := range d {
+				d[x] = T((int(d[x]) + int(p[x]) + 1) >> 1)
+			}
+		}
+	}
+}
+
+func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
+	kernel *[16][8]int16, x0q4, xstep, w, h, maxV int) {
+	srcOff -= 3
+	for y := range h {
+		xq4 := x0q4
+		s := src[srcOff+y*srcStride:]
+		d := dst[dstOff+y*dstStride : dstOff+y*dstStride+w]
+		for x := range d {
+			p := s[xq4>>4:]
+			f := &kernel[xq4&15]
+			sum := int(p[0])*int(f[0]) + int(p[1])*int(f[1]) + int(p[2])*int(f[2]) + int(p[3])*int(f[3]) +
+				int(p[4])*int(f[4]) + int(p[5])*int(f[5]) + int(p[6])*int(f[6]) + int(p[7])*int(f[7])
+			d[x] = T(min(max((sum+64)>>7, 0), maxV))
+			xq4 += xstep
+		}
+	}
+}
+
+func convolveVert[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
+	kernel *[16][8]int16, y0q4, ystep, w, h, maxV int) {
+	srcOff -= 3 * srcStride
+	for x := range w {
+		yq4 := y0q4
+		for y := range h {
+			o := srcOff + (yq4>>4)*srcStride + x
+			f := &kernel[yq4&15]
+			sum := 0
+			for k := range 8 {
+				sum += int(src[o+k*srcStride]) * int(f[k])
+			}
+			dst[dstOff+y*dstStride+x] = T(min(max((sum+64)>>7, 0), maxV))
+			yq4 += ystep
+		}
+	}
+}
+
+func buildMCBorder[T pixel](src []T, srcStride int, dst []T, dstStride, x, y, bw, bh, w, h int) {
+	row := 0
+	switch {
+	case y >= h:
+		row = (h - 1) * srcStride
+	case y > 0:
+		row = y * srcStride
+	}
+	for i := range bh {
+		left := 0
+		if x < 0 {
+			left = min(-x, bw)
+		}
+		right := 0
+		if x+bw > w {
+			right = min(x+bw-w, bw)
+		}
+		cp := bw - left - right
+		d := dst[i*dstStride : i*dstStride+bw]
+		if left > 0 {
+			fill(d[:left], src[row])
+		}
+		if cp > 0 {
+			copy(d[left:left+cp], src[row+x+left:])
+		}
+		if right > 0 {
+			fill(d[left+cp:], src[row+w-1])
+		}
+		y++
+		if y > 0 && y < h {
+			row += srcStride
+		}
+	}
+}
+
+type interArgs struct {
+	plane          int
+	bw, bh         int
+	x, y           int
+	w, h           int
+	miX, miY       int
+	ssX, ssY       int
+	miCol, miRow   int
+	toLeft, toTop  int
+	toRight, toBot int
+	m              mv
+	ref            *refBuf
+	avg            bool
+}
+
+func buildInterPredictor[T pixel](s *mcScratch[T], a *interArgs, ref []T, refStride int, frameW, frameH int,
+	dst []T, dstOff, dstStride int, kernel *[16][8]int16, maxV int) {
+	sf := a.ref
+	scaled := sf.scaled()
+	var x0, y0, x016, y016, smvRow, smvCol, xs, ys int
+	if scaled {
+		mq := clampMVToUMVBorder(a)
+		xStart := (-a.toLeft) >> (3 + a.ssX)
+		yStart := (-a.toTop) >> (3 + a.ssY)
+		x016 = sf.scaledX((xStart + a.x) << 4)
+		y016 = sf.scaledY((yStart + a.y) << 4)
+		x0 = sf.scaledX(xStart + a.x)
+		y0 = sf.scaledY(yStart + a.y)
+		xoff := sf.scaledX((a.miX+a.x)<<4) & 15
+		yoff := sf.scaledY((a.miY+a.y)<<4) & 15
+		smvRow = sf.scaledY(int(mq.row)) + yoff
+		smvCol = sf.scaledX(int(mq.col)) + xoff
+		xs, ys = sf.xStep, sf.yStep
+	} else {
+		x0 = ((-a.toLeft) >> (3 + a.ssX)) + a.x
+		y0 = ((-a.toTop) >> (3 + a.ssY)) + a.y
+		x016 = x0 << 4
+		y016 = y0 << 4
+		smvRow = int(a.m.row) * (1 << (1 - a.ssY))
+		smvCol = int(a.m.col) * (1 << (1 - a.ssX))
+		xs, ys = 16, 16
+	}
+	subX := smvCol & 15
+	subY := smvRow & 15
+	x0 += smvCol >> 4
+	y0 += smvRow >> 4
+	x016 += smvCol
+	y016 += smvRow
+
+	if scaled || smvCol != 0 || smvRow != 0 || frameW&7 != 0 || frameH&7 != 0 {
+		y1 := ((y016 + (a.h-1)*ys) >> 4) + 1
+		x1 := ((x016 + (a.w-1)*xs) >> 4) + 1
+		xPad, yPad := 0, 0
+		if subX != 0 || xs != 16 {
+			x0 -= 3
+			x1 += 4
+			xPad = 1
+		}
+		if subY != 0 || ys != 16 {
+			y0 -= 3
+			y1 += 4
+			yPad = 1
+		}
+		if x0 < 0 || x0 > frameW-1 || x1 < 0 || x1 > frameW-1 || y0 < 0 || y0 > frameH-1 || y1 < 0 || y1 > frameH-1 {
+			bw := x1 - x0 + 1
+			bh := y1 - y0 + 1
+			buildMCBorder(ref, refStride, s.border[:], bw, x0, y0, bw, bh, frameW, frameH)
+			off := yPad*3*bw + xPad*3
+			convolve(s, s.border[:], off, bw, dst, dstOff, dstStride, kernel, subX, xs, subY, ys, a.w, a.h, a.avg, maxV)
+
+			return
+		}
+		if xPad != 0 {
+			x0 += 3
+		}
+		if yPad != 0 {
+			y0 += 3
+		}
+	}
+	convolve(s, ref, y0*refStride+x0, refStride, dst, dstOff, dstStride, kernel, subX, xs, subY, ys, a.w, a.h, a.avg, maxV)
+}
+
+func clampMVToUMVBorder(a *interArgs) mv {
+	spelLeft := (4 + a.bw) << 4
+	spelRight := spelLeft - 16
+	spelTop := (4 + a.bh) << 4
+	spelBottom := spelTop - 16
+	m := mv{row: int16(int(a.m.row) * (1 << (1 - a.ssY))), col: int16(int(a.m.col) * (1 << (1 - a.ssX)))}
+	clampMV(&m, a.toLeft*(1<<(1-a.ssX))-spelLeft, a.toRight*(1<<(1-a.ssX))+spelRight,
+		a.toTop*(1<<(1-a.ssY))-spelTop, a.toBot*(1<<(1-a.ssY))+spelBottom)
+
+	return m
+}
+
+func roundQ4(v int) int {
+	if v < 0 {
+		return (v - 2) / 4
+	}
+
+	return (v + 2) / 4
+}
+
+func roundQ2(v int) int {
+	if v < 0 {
+		return (v - 1) / 2
+	}
+
+	return (v + 1) / 2
+}
+
+func averageSplitMVs(mi *modeInfo, ssX, ssY, ref, block int) mv {
+	b := &mi.bmv
+	switch ssX<<1 | ssY {
+	case 1:
+		return mv{row: int16(roundQ2(int(b[block][ref].row) + int(b[block+2][ref].row))),
+			col: int16(roundQ2(int(b[block][ref].col) + int(b[block+2][ref].col)))}
+	case 2:
+		return mv{row: int16(roundQ2(int(b[block][ref].row) + int(b[block+1][ref].row))),
+			col: int16(roundQ2(int(b[block][ref].col) + int(b[block+1][ref].col)))}
+	case 3:
+		return mv{row: int16(roundQ4(int(b[0][ref].row) + int(b[1][ref].row) + int(b[2][ref].row) + int(b[3][ref].row))),
+			col: int16(roundQ4(int(b[0][ref].col) + int(b[1][ref].col) + int(b[2][ref].col) + int(b[3][ref].col)))}
+	}
+
+	return b[block][ref]
+}
