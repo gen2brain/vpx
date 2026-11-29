@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -355,6 +356,53 @@ func TestOneAxisScaledReference(t *testing.T) {
 				ref: &rb,
 			}
 			buildInterPredictor(&s, &a, ref, w, w, h, dst, 0, 64, filterKernels[0], 255)
+		}
+	}
+}
+
+func TestConv8wKernelMatchesScalar(t *testing.T) {
+	if conv8wAsm == nil {
+		t.Skip("no kernel compiled in")
+	}
+	const stride = 96
+	r := rand.New(rand.NewPCG(7, 8))
+	src := make([]uint16, stride*96)
+	want := make([]uint16, stride*80)
+	got := make([]uint16, stride*80)
+	for iter := range 20000 {
+		bd := []int{10, 12}[r.IntN(2)]
+		maxV := 1<<bd - 1
+		for i := range src {
+			src[i] = uint16(r.IntN(maxV + 1))
+			if iter%3 == 0 {
+				src[i] = []uint16{0, uint16(maxV)}[r.IntN(2)]
+			}
+		}
+		for i := range want {
+			want[i] = uint16(r.IntN(maxV + 1))
+		}
+		copy(got, want)
+		w := []int{4, 8, 16, 32, 64}[r.IntN(5)]
+		h := 1 + r.IntN(64)
+		f := &filterKernels[r.IntN(4)][1+r.IntN(15)]
+		step := 1
+		if iter&1 == 1 {
+			step = stride
+		}
+		sOff := r.IntN(stride - w - 8)
+		dOff := r.IntN(stride - w)
+		for y := range h {
+			for x := range w {
+				sum := 0
+				for j := range 8 {
+					sum += int(src[sOff+y*stride+x+j*step]) * int(f[j])
+				}
+				want[dOff+y*stride+x] = uint16(min(max((sum+64)>>7, 0), maxV))
+			}
+		}
+		conv8wAsm(got, dOff, stride, src, sOff, stride, step, w, h, f, maxV)
+		if !slices.Equal(want, got) {
+			t.Fatalf("iter %d: bd %d w=%d h=%d step=%d: kernel differs from scalar", iter, bd, w, h, step)
 		}
 	}
 }

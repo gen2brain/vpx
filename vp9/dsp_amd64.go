@@ -37,7 +37,22 @@ func iadst16AVX2(in, out *int32, n int, tmp *int32)
 //go:noescape
 func idct32AVX2(in, out *int32, n int, tmp *int32)
 
+//go:noescape
+func conv8wSSE(dst *uint16, dStride int, src *uint16, sStride, step, w, h int, f *int16, maxV int)
+
+//go:noescape
+func conv8wAVX2(dst *uint16, dStride int, src *uint16, sStride, step, w, h int, f *int16, maxV int)
+
 func dspInit() {
+	conv8wAsm = func(dst []uint16, dOff, dStride int, src []uint16, sOff, sStride, step, w, h int, f *[8]int16, maxV int) {
+		if w >= 16 && cpu.AVX2 {
+			conv8wAVX2(&dst[dOff], dStride, &src[sOff], sStride, step, w, h, &f[0], maxV)
+
+			return
+		}
+		conv8wSSE(&dst[dOff], dStride, &src[sOff], sStride, step, w, h, &f[0], maxV)
+	}
+
 	if cpu.AVX2 {
 		itxAsm = [3][2]itxKernel{{idct8AVX2, iadst8AVX2}, {idct16AVX2, iadst16AVX2}, {idct32AVX2, idct32AVX2}}
 		itxLanes = 8

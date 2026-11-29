@@ -32,7 +32,14 @@ func iadst16RVV(in, out *int32, n int, tmp *int32)
 //go:noescape
 func idct32RVV(in, out *int32, n int, tmp *int32)
 
+//go:noescape
+func conv8wRVV(dst *uint16, dStride int, src *uint16, sStride, step, w, h int, f *int16, maxV int)
+
 func dspInit() {
+	conv8wAsm = func(dst []uint16, dOff, dStride int, src []uint16, sOff, sStride, step, w, h int, f *[8]int16, maxV int) {
+		conv8wRVV(&dst[dOff], dStride, &src[sOff], sStride, step, w, h, &f[0], maxV)
+	}
+
 	itxAsm = [3][2]itxKernel{{idct8RVV, iadst8RVV}, {idct16RVV, iadst16RVV}, {idct32RVV, idct32RVV}}
 	itxLanes = 4
 

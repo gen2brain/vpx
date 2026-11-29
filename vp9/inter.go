@@ -42,7 +42,7 @@ func convolve[T pixel](s *mcScratch[T], src []T, srcOff, srcStride int, dst []T,
 func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, x0q4, xstep, w, h, maxV int) {
 	srcOff -= 3
-	if xstep == 16 && conv8(src, srcOff+(x0q4>>4), srcStride, 1, dst, dstOff, dstStride, &kernel[x0q4&15], w, h) {
+	if xstep == 16 && conv8(src, srcOff+(x0q4>>4), srcStride, 1, dst, dstOff, dstStride, &kernel[x0q4&15], w, h, maxV) {
 		return
 	}
 	if xstep == 16 {
@@ -80,7 +80,7 @@ func convolveHoriz[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dst
 func convolveVert[T pixel](src []T, srcOff, srcStride int, dst []T, dstOff, dstStride int,
 	kernel *[16][8]int16, y0q4, ystep, w, h, maxV int) {
 	srcOff -= 3 * srcStride
-	if ystep == 16 && conv8(src, srcOff+(y0q4>>4)*srcStride, srcStride, srcStride, dst, dstOff, dstStride, &kernel[y0q4&15], w, h) {
+	if ystep == 16 && conv8(src, srcOff+(y0q4>>4)*srcStride, srcStride, srcStride, dst, dstOff, dstStride, &kernel[y0q4&15], w, h, maxV) {
 		return
 	}
 	for y := range h {
@@ -265,19 +265,22 @@ func averageSplitMVs(mi *modeInfo, ssX, ssY, ref, block int) mv {
 	return b[block][ref]
 }
 
-func conv8[T pixel](src []T, sOff, sStride, step int, dst []T, dOff, dStride int, f *[8]int16, w, h int) bool {
-	if conv8Asm == nil {
+func conv8[T pixel](src []T, sOff, sStride, step int, dst []T, dOff, dStride int, f *[8]int16, w, h, maxV int) bool {
+	if !conv8Fits(dst, dOff, dStride, src, sOff, sStride, step, w, h) {
 		return false
 	}
-	s, ok := any(src).([]uint8)
-	if !ok {
-		return false
+	switch s := any(src).(type) {
+	case []uint8:
+		if conv8Asm == nil {
+			return false
+		}
+		conv8Asm(any(dst).([]uint8), dOff, dStride, s, sOff, sStride, step, w, h, f)
+	case []uint16:
+		if conv8wAsm == nil {
+			return false
+		}
+		conv8wAsm(any(dst).([]uint16), dOff, dStride, s, sOff, sStride, step, w, h, f, maxV)
 	}
-	d := any(dst).([]uint8)
-	if !conv8Fits(d, dOff, dStride, s, sOff, sStride, step, w, h) {
-		return false
-	}
-	conv8Asm(d, dOff, dStride, s, sOff, sStride, step, w, h, f)
 
 	return true
 }
