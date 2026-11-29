@@ -2,9 +2,9 @@
 
 package webp
 
-var hasAVX2 = cpuidAVX2()
+import "github.com/gen2brain/vpx/internal/cpu"
 
-func cpuidAVX2() bool
+var hasAVX2 = cpu.AVX2
 
 //go:noescape
 func matchLengthSSE(a, b *uint32, limit int) int

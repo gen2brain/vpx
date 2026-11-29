@@ -2,14 +2,12 @@
 
 package vp8
 
+import "github.com/gen2brain/vpx/internal/cpu"
+
 var (
-	hasAVX2   = cpuidAVX2()
-	hasAVX512 = cpuidAVX512()
+	hasAVX2   = cpu.AVX2
+	hasAVX512 = cpu.AVX512
 )
-
-func cpuidAVX2() bool
-
-func cpuidAVX512() bool
 
 //go:noescape
 func vFilter16AVX2(p *byte, stride, limit, ilevel, hevThresh int)

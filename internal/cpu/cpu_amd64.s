@@ -2,8 +2,8 @@
 
 #include "textflag.h"
 
-// func cpuidAVX2() bool
-TEXT ·cpuidAVX2(SB), NOSPLIT, $0-1
+// func avx2() bool
+TEXT ·avx2(SB), NOSPLIT, $0-1
 	MOVL $0, AX
 	CPUID
 	CMPL AX, $7
@@ -34,8 +34,8 @@ nope:
 	MOVB $0, ret+0(FP)
 	RET
 
-// func cpuidAVX512() bool
-TEXT ·cpuidAVX512(SB), NOSPLIT, $0-1
+// func avx512() bool
+TEXT ·avx512(SB), NOSPLIT, $0-1
 	MOVL $0, AX
 	CPUID
 	CMPL AX, $7
