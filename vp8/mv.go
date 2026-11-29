@@ -45,9 +45,9 @@ func (d *boolDec) readSmallMV(p *[mvProbCount]uint8) int {
 	i := 0
 
 	for {
-		d.fill()
+		d.Fill()
 
-		i = int(smallMVTree[i+d.getBitFast(uint32(p[mvShort+(i>>1)]))])
+		i = int(smallMVTree[i+d.BitFast(uint32(p[mvShort+(i>>1)]))])
 		if i <= 0 {
 			return -i
 		}
@@ -57,27 +57,27 @@ func (d *boolDec) readSmallMV(p *[mvProbCount]uint8) int {
 func (d *boolDec) readMVComponent(p *[mvProbCount]uint8) int {
 	x := 0
 
-	if d.getBit(p[mvIsShort]) != 0 {
+	if d.Bit(p[mvIsShort]) != 0 {
 		for i := range 3 {
-			d.fill()
+			d.Fill()
 
-			x += d.getBitFast(uint32(p[mvBits+i])) << i
+			x += d.BitFast(uint32(p[mvBits+i])) << i
 		}
 
 		for i := mvLongWidth - 1; i > 3; i-- {
-			d.fill()
+			d.Fill()
 
-			x += d.getBitFast(uint32(p[mvBits+i])) << i
+			x += d.BitFast(uint32(p[mvBits+i])) << i
 		}
 
-		if x&0xfff0 == 0 || d.getBit(p[mvBits+3]) != 0 {
+		if x&0xfff0 == 0 || d.Bit(p[mvBits+3]) != 0 {
 			x += 8
 		}
 	} else {
 		x = d.readSmallMV(p)
 	}
 
-	if x != 0 && d.getBit(p[mvSign]) != 0 {
+	if x != 0 && d.Bit(p[mvSign]) != 0 {
 		x = -x
 	}
 
@@ -94,11 +94,11 @@ func (d *boolDec) readMV(p *mvProbs) mv {
 func (d *boolDec) readMVProbs(p *mvProbs) {
 	for i := range p {
 		for j := range p[i] {
-			if d.getBit(mvUpdateProbs[i][j]) == 0 {
+			if d.Bit(mvUpdateProbs[i][j]) == 0 {
 				continue
 			}
 
-			v := uint8(d.getBits(7))
+			v := uint8(d.Literal(7))
 
 			p[i][j] = 1
 			if v != 0 {

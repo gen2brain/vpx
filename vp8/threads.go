@@ -116,7 +116,7 @@ func (d *Decoder) parseRows(p *pipeline) {
 			}
 		}
 
-		if d.br.eof {
+		if d.br.Overrun() {
 			p.err = ErrInvalid
 			p.rec <- rowMsg{row: -1}
 

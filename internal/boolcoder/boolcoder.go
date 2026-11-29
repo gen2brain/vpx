@@ -114,6 +114,10 @@ func (d *Decoder) Overrun() bool {
 
 // BitFast reads one boolean after a Fill.
 func (d *Decoder) BitFast(prob uint32) int {
+	if debug && d.bits < 0 {
+		panic("boolcoder: fast read without fill")
+	}
+
 	r := d.rng
 	split := r * prob >> 8
 
@@ -163,6 +167,15 @@ func (d *Decoder) Literal(n int) uint32 {
 func (d *Decoder) Signed(v int32) int32 {
 	d.Fill()
 
+	return d.SignedFast(v)
+}
+
+// SignedFast is Signed after a Fill.
+func (d *Decoder) SignedFast(v int32) int32 {
+	if debug && d.bits < 0 {
+		panic("boolcoder: fast read without fill")
+	}
+
 	split := d.rng >> 1
 	mask := int32(split-uint32(d.value>>56)) >> 31
 
@@ -184,4 +197,9 @@ func (d *Decoder) Tree(tree []int8, probs []uint8) int {
 			return -i
 		}
 	}
+}
+
+// Len returns the length of the data being decoded.
+func (d *Decoder) Len() int {
+	return len(d.buf)
 }

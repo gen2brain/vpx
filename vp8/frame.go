@@ -297,7 +297,7 @@ func (d *Decoder) decodeFrame() error {
 			d.reconstruct(m, mbX, mbY)
 		}
 
-		if d.br.eof {
+		if d.br.Overrun() {
 			return ErrInvalid
 		}
 

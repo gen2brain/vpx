@@ -429,8 +429,8 @@ func compareHeader(t *testing.T, d *Decoder, want bitstream) string {
 			continue
 		}
 
-		if n := want.num(t, key); n != len(d.parts[i-1].buf) {
-			return fmt.Sprintf("%s = %d, want %d", key, len(d.parts[i-1].buf), n)
+		if n := want.num(t, key); n != d.parts[i-1].Len() {
+			return fmt.Sprintf("%s = %d, want %d", key, d.parts[i-1].Len(), n)
 		}
 	}
 

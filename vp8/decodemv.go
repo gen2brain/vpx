@@ -20,9 +20,9 @@ func (d *boolDec) readTree(tree []int8, p []uint8) int {
 	i := 0
 
 	for {
-		d.fill()
+		d.Fill()
 
-		i = int(tree[i+d.getBitFast(uint32(p[i>>1]))])
+		i = int(tree[i+d.BitFast(uint32(p[i>>1]))])
 		if i <= 0 {
 			return -i
 		}
@@ -30,11 +30,11 @@ func (d *boolDec) readTree(tree []int8, p []uint8) int {
 }
 
 func (d *Decoder) readSegmentID() uint8 {
-	if d.br.getBit(d.proba.segments[0]) == 0 {
-		return uint8(d.br.getBit(d.proba.segments[1]))
+	if d.br.Bit(d.proba.segments[0]) == 0 {
+		return uint8(d.br.Bit(d.proba.segments[1]))
 	}
 
-	return uint8(d.br.getBit(d.proba.segments[2]) + 2)
+	return uint8(d.br.Bit(d.proba.segments[2]) + 2)
 }
 
 func (d *Decoder) leftMV(m *modeInfo, mbX, mbY, k int) mv {
@@ -87,12 +87,12 @@ func (d *Decoder) decodeSplitMV(m *modeInfo, mbX, mbY int, best mv, b bounds) bo
 	part := 3
 	count := 16
 
-	if d.br.getBit(110) != 0 {
+	if d.br.Bit(110) != 0 {
 		part = 2
 		count = 4
 
-		if d.br.getBit(111) != 0 {
-			part = d.br.getBit(150)
+		if d.br.Bit(111) != 0 {
+			part = d.br.Bit(150)
 			count = 2
 		}
 	}
@@ -109,11 +109,11 @@ func (d *Decoder) decodeSplitMV(m *modeInfo, mbX, mbY int, best mv, b bounds) bo
 		var v mv
 
 		switch {
-		case d.br.getBit(p[0]) == 0:
+		case d.br.Bit(p[0]) == 0:
 			v = left
-		case d.br.getBit(p[1]) == 0:
+		case d.br.Bit(p[1]) == 0:
 			v = above
-		case d.br.getBit(p[2]) != 0:
+		case d.br.Bit(p[2]) != 0:
 			v = d.br.readMV(&d.mvProbs)
 			v.row += best.row
 			v.col += best.col
@@ -199,10 +199,10 @@ func (d *Decoder) parseInterModes(mb *mbData, mbX, mbY int) {
 
 	mb.skip = false
 	if d.useSkipProb {
-		mb.skip = d.br.getBit(d.skipProb) != 0
+		mb.skip = d.br.Bit(d.skipProb) != 0
 	}
 
-	if d.br.getBit(d.probIntra) == 0 {
+	if d.br.Bit(d.probIntra) == 0 {
 		d.parseIntraInInter(mb)
 
 		mb.refFrame = refIntra
@@ -211,8 +211,8 @@ func (d *Decoder) parseInterModes(mb *mbData, mbX, mbY int) {
 	}
 
 	m.refFrame = refLast
-	if d.br.getBit(d.probLast) != 0 {
-		m.refFrame = uint8(refGolden + d.br.getBit(d.probGF))
+	if d.br.Bit(d.probLast) != 0 {
+		m.refFrame = uint8(refGolden + d.br.Bit(d.probGF))
 	}
 
 	nearest, near, best, cnt := d.nearMVs(mbX, mbY, m.refFrame)
@@ -222,12 +222,12 @@ func (d *Decoder) parseInterModes(mb *mbData, mbX, mbY int) {
 	mb.isI4x4 = false
 
 	switch {
-	case d.br.getBit(modeContexts[cnt[0]][0]) == 0:
+	case d.br.Bit(modeContexts[cnt[0]][0]) == 0:
 		mb.mode = mvZero
-	case d.br.getBit(modeContexts[cnt[1]][1]) == 0:
+	case d.br.Bit(modeContexts[cnt[1]][1]) == 0:
 		mb.mode = mvNearest
 		m.mv = nearest
-	case d.br.getBit(modeContexts[cnt[2]][2]) == 0:
+	case d.br.Bit(modeContexts[cnt[2]][2]) == 0:
 		mb.mode = mvNear
 		m.mv = near
 	default:
@@ -245,7 +245,7 @@ func (d *Decoder) parseInterModes(mb *mbData, mbX, mbY int) {
 			cnt[3]++
 		}
 
-		if d.br.getBit(modeContexts[cnt[3]][3]) != 0 {
+		if d.br.Bit(modeContexts[cnt[3]][3]) != 0 {
 			mb.mode = mvSplit
 			mb.isI4x4 = true
 			m.split = true

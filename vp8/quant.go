@@ -10,7 +10,7 @@ type quantHeader struct {
 }
 
 func (h *quantHeader) parse(d *boolDec) {
-	h.baseQ = int(d.getBits(7))
+	h.baseQ = int(d.Literal(7))
 	h.y1DC = d.flagged(4)
 	h.y2DC = d.flagged(4)
 	h.y2AC = d.flagged(4)

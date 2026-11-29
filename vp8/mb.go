@@ -58,39 +58,39 @@ type topSample struct {
 }
 
 func parseBMode(d *boolDec, p *[numBModes - 1]uint8) uint8 {
-	if d.getBit(p[0]) == 0 {
+	if d.Bit(p[0]) == 0 {
 		return bDCPred
 	}
 
-	if d.getBit(p[1]) == 0 {
+	if d.Bit(p[1]) == 0 {
 		return bTMPred
 	}
 
-	if d.getBit(p[2]) == 0 {
+	if d.Bit(p[2]) == 0 {
 		return bVEPred
 	}
 
-	if d.getBit(p[3]) == 0 {
-		if d.getBit(p[4]) == 0 {
+	if d.Bit(p[3]) == 0 {
+		if d.Bit(p[4]) == 0 {
 			return bHEPred
 		}
 
-		if d.getBit(p[5]) == 0 {
+		if d.Bit(p[5]) == 0 {
 			return bRDPred
 		}
 
 		return bVRPred
 	}
 
-	if d.getBit(p[6]) == 0 {
+	if d.Bit(p[6]) == 0 {
 		return bLDPred
 	}
 
-	if d.getBit(p[7]) == 0 {
+	if d.Bit(p[7]) == 0 {
 		return bVLPred
 	}
 
-	if d.getBit(p[8]) == 0 {
+	if d.Bit(p[8]) == 0 {
 		return bHDPred
 	}
 
@@ -114,20 +114,20 @@ func (d *Decoder) parseIntraMode(m *mbData, mbX, mbY int) {
 
 	m.skip = false
 	if d.useSkipProb {
-		m.skip = d.br.getBit(d.skipProb) != 0
+		m.skip = d.br.Bit(d.skipProb) != 0
 	}
 
-	m.isI4x4 = d.br.getBit(145) == 0
+	m.isI4x4 = d.br.Bit(145) == 0
 
 	if !m.isI4x4 {
 		ymode := uint8(dcPred)
 
-		if d.br.getBit(156) != 0 {
+		if d.br.Bit(156) != 0 {
 			ymode = hPred
-			if d.br.getBit(128) != 0 {
+			if d.br.Bit(128) != 0 {
 				ymode = tmPred
 			}
-		} else if d.br.getBit(163) != 0 {
+		} else if d.br.Bit(163) != 0 {
 			ymode = vPred
 		}
 
@@ -152,11 +152,11 @@ func (d *Decoder) parseIntraMode(m *mbData, mbX, mbY int) {
 	}
 
 	switch {
-	case d.br.getBit(142) == 0:
+	case d.br.Bit(142) == 0:
 		m.uvMode = dcPred
-	case d.br.getBit(114) == 0:
+	case d.br.Bit(114) == 0:
 		m.uvMode = vPred
-	case d.br.getBit(183) != 0:
+	case d.br.Bit(183) != 0:
 		m.uvMode = tmPred
 	default:
 		m.uvMode = hPred

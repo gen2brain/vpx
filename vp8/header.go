@@ -38,15 +38,15 @@ type segmentHeader struct {
 }
 
 func (h *segmentHeader) parse(d *boolDec, p *proba) {
-	h.enabled = d.getFlag()
+	h.enabled = d.Flag()
 	if !h.enabled {
 		return
 	}
 
-	h.updateMap = d.getFlag()
+	h.updateMap = d.Flag()
 
-	if d.getFlag() {
-		h.absoluteDelta = d.getFlag()
+	if d.Flag() {
+		h.absoluteDelta = d.Flag()
 
 		for i := range numSegments {
 			h.quantizer[i] = int8(d.flagged(7))
@@ -63,8 +63,8 @@ func (h *segmentHeader) parse(d *boolDec, p *proba) {
 
 	for i := range p.segments {
 		p.segments[i] = 255
-		if d.getFlag() {
-			p.segments[i] = uint8(d.getBits(8))
+		if d.Flag() {
+			p.segments[i] = uint8(d.Literal(8))
 		}
 	}
 }
@@ -79,23 +79,23 @@ type filterHeader struct {
 }
 
 func (h *filterHeader) parse(d *boolDec) {
-	h.simple = d.getFlag()
-	h.level = int(d.getBits(6))
-	h.sharpness = int(d.getBits(3))
-	h.useDelta = d.getFlag()
+	h.simple = d.Flag()
+	h.level = int(d.Literal(6))
+	h.sharpness = int(d.Literal(3))
+	h.useDelta = d.Flag()
 
-	if !h.useDelta || !d.getFlag() {
+	if !h.useDelta || !d.Flag() {
 		return
 	}
 
 	for i := range h.refDelta {
-		if d.getFlag() {
+		if d.Flag() {
 			h.refDelta[i] = int8(d.getSignedBits(6))
 		}
 	}
 
 	for i := range h.modeDelta {
-		if d.getFlag() {
+		if d.Flag() {
 			h.modeDelta[i] = int8(d.getSignedBits(6))
 		}
 	}

@@ -12,54 +12,54 @@ var zigzag = [16]uint8{0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15}
 type bandProbs = [numCtx][numProbas]uint8
 
 func (d *boolDec) largeValue(p *[numProbas]uint8) int32 {
-	d.fill()
+	d.Fill()
 
-	if d.getBitFast(uint32(p[3])) == 0 {
-		d.fill()
+	if d.BitFast(uint32(p[3])) == 0 {
+		d.Fill()
 
-		if d.getBitFast(uint32(p[4])) == 0 {
+		if d.BitFast(uint32(p[4])) == 0 {
 			return 2
 		}
 
-		d.fill()
+		d.Fill()
 
-		return 3 + int32(d.getBitFast(uint32(p[5])))
+		return 3 + int32(d.BitFast(uint32(p[5])))
 	}
 
-	d.fill()
+	d.Fill()
 
-	if d.getBitFast(uint32(p[6])) == 0 {
-		d.fill()
+	if d.BitFast(uint32(p[6])) == 0 {
+		d.Fill()
 
-		if d.getBitFast(uint32(p[7])) == 0 {
-			d.fill()
+		if d.BitFast(uint32(p[7])) == 0 {
+			d.Fill()
 
-			return 5 + int32(d.getBitFast(159))
+			return 5 + int32(d.BitFast(159))
 		}
 
-		d.fill()
+		d.Fill()
 
-		v := 7 + 2*int32(d.getBitFast(165))
+		v := 7 + 2*int32(d.BitFast(165))
 
-		d.fill()
+		d.Fill()
 
-		return v + int32(d.getBitFast(145))
+		return v + int32(d.BitFast(145))
 	}
 
-	d.fill()
+	d.Fill()
 
-	bit1 := d.getBitFast(uint32(p[8]))
+	bit1 := d.BitFast(uint32(p[8]))
 
-	d.fill()
+	d.Fill()
 
-	cat := 2*bit1 + d.getBitFast(uint32(p[9+bit1]))
+	cat := 2*bit1 + d.BitFast(uint32(p[9+bit1]))
 
 	var v int32
 
 	for _, prob := range catProbs[cat] {
-		d.fill()
+		d.Fill()
 
-		v += v + int32(d.getBitFast(uint32(prob)))
+		v += v + int32(d.BitFast(uint32(prob)))
 	}
 
 	return v + 3 + 8<<cat
@@ -69,15 +69,15 @@ func getCoeffs(d *boolDec, bands *[17]*bandProbs, ctx int, dq *[2]uint16, n int,
 	p := &bands[n][ctx]
 
 	for ; n < 16; n++ {
-		d.fill()
+		d.Fill()
 
-		if d.getBitFast(uint32(p[0])) == 0 {
+		if d.BitFast(uint32(p[0])) == 0 {
 			return n
 		}
 
-		d.fill()
+		d.Fill()
 
-		for d.getBitFast(uint32(p[1])) == 0 {
+		for d.BitFast(uint32(p[1])) == 0 {
 			n++
 			if n == 16 {
 				return 16
@@ -85,16 +85,16 @@ func getCoeffs(d *boolDec, bands *[17]*bandProbs, ctx int, dq *[2]uint16, n int,
 
 			p = &bands[n][0]
 
-			d.fill()
+			d.Fill()
 		}
 
 		next := bands[n+1]
 
 		var v int32
 
-		d.fill()
+		d.Fill()
 
-		if d.getBitFast(uint32(p[2])) == 0 {
+		if d.BitFast(uint32(p[2])) == 0 {
 			v = 1
 			p = &next[1]
 		} else {
@@ -107,9 +107,9 @@ func getCoeffs(d *boolDec, bands *[17]*bandProbs, ctx int, dq *[2]uint16, n int,
 			q = int32(dq[0])
 		}
 
-		d.fill()
+		d.Fill()
 
-		out[zigzag[n]] = int16(d.getSignedFast(v) * q)
+		out[zigzag[n]] = int16(d.SignedFast(v) * q)
 	}
 
 	return 16
@@ -261,5 +261,5 @@ func (d *Decoder) decodeMB(m *mbData, br *boolDec, mbX int) bool {
 
 	m.skipped = skip
 
-	return !br.eof
+	return !br.Overrun()
 }
