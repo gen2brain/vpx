@@ -2,7 +2,7 @@
 
 package webp
 
-// codeToPlane maps a short distance code to a neighbourhood offset, packed
+// codeToPlane maps a short distance code to a neighborhood offset, packed
 // as the row above in the high nibble and eight minus the column in the low one.
 var codeToPlane = [120]uint8{
 	24, 7, 23, 25, 40, 6, 39, 41, 22, 26, 38, 42, 56, 5, 55, 57,

@@ -157,14 +157,14 @@ func dwebpPAM(bin, path, out string) ([]byte, int, int, error) {
 		return nil, 0, 0, err
 	}
 
-	end := bytes.Index(b, []byte("ENDHDR\n"))
-	if end < 0 {
+	before, after, ok := bytes.Cut(b, []byte("ENDHDR\n"))
+	if !ok {
 		return nil, 0, 0, fmt.Errorf("no PAM header in %s", out)
 	}
 
 	var w, h, depth int
 
-	for line := range strings.SplitSeq(string(b[:end]), "\n") {
+	for line := range strings.SplitSeq(string(before), "\n") {
 		key, value, ok := strings.Cut(line, " ")
 		if !ok {
 			continue
@@ -189,7 +189,7 @@ func dwebpPAM(bin, path, out string) ([]byte, int, int, error) {
 		return nil, 0, 0, fmt.Errorf("depth %d, want 4", depth)
 	}
 
-	return b[end+len("ENDHDR\n"):], w, h, nil
+	return after, w, h, nil
 }
 
 func TestConformanceLossless(t *testing.T) {

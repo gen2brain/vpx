@@ -24,7 +24,7 @@ func corpusFiles(t *testing.T) []string {
 		t.Fatal(err)
 	}
 
-	for _, dir := range strings.Split(os.Getenv("CONFORMANCE_DIR"), ":") {
+	for dir := range strings.SplitSeq(os.Getenv("CONFORMANCE_DIR"), ":") {
 		more, err := filepath.Glob(filepath.Join(dir, "generated", "*.webp"))
 		if err != nil {
 			t.Fatal(err)
@@ -46,7 +46,7 @@ func conformanceRoot(t *testing.T) string {
 		t.Skip("set CONFORMANCE_DIR")
 	}
 
-	for _, dir := range strings.Split(env, ":") {
+	for dir := range strings.SplitSeq(env, ":") {
 		root := filepath.Join(dir, "webp-conformance")
 		if _, err := os.Stat(filepath.Join(root, "valid")); err == nil {
 			return root
@@ -127,7 +127,7 @@ func (b bitstream) num(t *testing.T, key string) int {
 func (b bitstream) list(key string) []int {
 	var out []int
 
-	for _, f := range strings.Fields(b[key]) {
+	for f := range strings.FieldsSeq(b[key]) {
 		n, err := strconv.Atoi(f)
 		if err != nil {
 			return nil
@@ -567,7 +567,7 @@ func TestConformanceVideo(t *testing.T) {
 
 	var names []string
 
-	for _, dir := range strings.Split(os.Getenv("CONFORMANCE_DIR"), ":") {
+	for dir := range strings.SplitSeq(os.Getenv("CONFORMANCE_DIR"), ":") {
 		more, err := filepath.Glob(filepath.Join(dir, "VP8-TEST-VECTORS", "*", "*.ivf"))
 		if err != nil {
 			t.Fatal(err)
@@ -633,7 +633,7 @@ func TestConformanceVideo(t *testing.T) {
 func BenchmarkDecodeVideo(b *testing.B) {
 	path := os.Getenv("BENCH_IVF")
 
-	for _, dir := range strings.Split(os.Getenv("CONFORMANCE_DIR"), ":") {
+	for dir := range strings.SplitSeq(os.Getenv("CONFORMANCE_DIR"), ":") {
 		if path != "" {
 			break
 		}

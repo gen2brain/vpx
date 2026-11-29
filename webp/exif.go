@@ -164,9 +164,9 @@ func applyOrientation(img image.Image, orientation int) image.Image {
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
 
 	if src, ok := img.(*image.RGBA); ok {
-		for sy := 0; sy < sh; sy++ {
+		for sy := range sh {
 			srow := src.Pix[(b.Min.Y+sy)*src.Stride+b.Min.X*4:]
-			for sx := 0; sx < sw; sx++ {
+			for sx := range sw {
 				dx, dy := orientTarget(orientation, sx, sy, sw, sh)
 				si := sx * 4
 				di := dy*dst.Stride + dx*4
@@ -177,8 +177,8 @@ func applyOrientation(img image.Image, orientation int) image.Image {
 		return dst
 	}
 
-	for sy := 0; sy < sh; sy++ {
-		for sx := 0; sx < sw; sx++ {
+	for sy := range sh {
+		for sx := range sw {
 			dx, dy := orientTarget(orientation, sx, sy, sw, sh)
 			dst.Set(dx, dy, img.At(b.Min.X+sx, b.Min.Y+sy))
 		}

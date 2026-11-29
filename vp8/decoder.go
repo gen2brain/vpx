@@ -305,10 +305,7 @@ func (d *Decoder) parsePartitions(b []byte) error {
 	sizes, rest := b[:3*last], b[3*last:]
 
 	for p := range last {
-		n := int(sizes[3*p]) | int(sizes[3*p+1])<<8 | int(sizes[3*p+2])<<16
-		if n > len(rest) {
-			n = len(rest)
-		}
+		n := min(int(sizes[3*p])|int(sizes[3*p+1])<<8|int(sizes[3*p+2])<<16, len(rest))
 
 		d.parts[p].Init(rest[:n])
 		rest = rest[n:]

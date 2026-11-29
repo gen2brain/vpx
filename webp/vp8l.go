@@ -1,5 +1,7 @@
 package webp
 
+import "slices"
+
 const (
 	vp8lSignature    = 0x2f
 	vp8lVersion      = 0
@@ -207,8 +209,8 @@ func (d *losslessDecoder) decode(width, height int) ([]uint32, error) {
 
 	w := xsize
 
-	for i := len(d.order) - 1; i >= 0; i-- {
-		t := d.transforms[d.order[i]]
+	for _, v := range slices.Backward(d.order) {
+		t := d.transforms[v]
 
 		switch t.kind {
 		case predictorTransform:

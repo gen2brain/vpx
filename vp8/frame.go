@@ -148,7 +148,7 @@ func doUVTransform(bits uint32, in []int16, b []byte, off int) {
 	transformDCUV(in, b, off)
 }
 
-func (d *Decoder) loadNeighbours(mbX, mbY int) {
+func (d *Decoder) loadNeighbors(mbX, mbY int) {
 	if mbX > 0 {
 		d.rotateLeft()
 	}
@@ -170,7 +170,7 @@ func (d *Decoder) reconstruct(m *mbData, mbX, mbY int) {
 		d.waitReference(m, mbX, mbY)
 	}
 
-	d.loadNeighbours(mbX, mbY)
+	d.loadNeighbors(mbX, mbY)
 	d.reconstructMB(m, mbX, mbY)
 }
 

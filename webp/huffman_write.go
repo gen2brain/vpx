@@ -420,8 +420,8 @@ func (b *huffBuilder) storeFullCode(w *lbitWriter, c *huffCode) {
 	trimmed := len(tokens)
 	zeroBits := 0
 
-	for i := len(tokens) - 1; i >= 0; i-- {
-		ix := tokens[i].code
+	for _, token := range slices.Backward(tokens) {
+		ix := token.code
 
 		if ix != 0 && ix != 17 && ix != 18 {
 			break

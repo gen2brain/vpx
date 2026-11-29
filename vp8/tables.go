@@ -584,7 +584,7 @@ var mvDefaultProbs = [2][19]uint8{
 }
 
 // modeContexts holds the probabilities the inter mode is read with, indexed by
-// how much the neighbours agree.
+// how much the neighbors agree.
 var modeContexts = [6][4]uint8{
 	{7, 1, 1, 143},
 	{14, 18, 14, 107},

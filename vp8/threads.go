@@ -271,7 +271,7 @@ func (e *Encoder) encodeRows() {
 
 			for mbX := range e.mbW {
 				e.loadSource(mbX, mbY)
-				e.rec.loadNeighbours(mbX, mbY)
+				e.rec.loadNeighbors(mbX, mbY)
 				e.codeMB(mbX, mbY, &e.lv)
 				e.rec.reconstructMB(&e.rec.mb, mbX, mbY)
 
@@ -307,7 +307,7 @@ func (e *Encoder) encodeRows() {
 
 		for mbX := range e.mbW {
 			e.loadSource(mbX, mbY)
-			e.rec.loadNeighbours(mbX, mbY)
+			e.rec.loadNeighbors(mbX, mbY)
 			e.analyzeMB(mbX, mbY, &lv[mbX])
 			e.rec.reconstructMB(&e.rec.mb, mbX, mbY)
 

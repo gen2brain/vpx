@@ -60,7 +60,7 @@ parser; [RawExif] starts at the TIFF header, past the prefix some writers add.
 [EncodeOptions.Method] trades speed for size in the range [0,6]. On the lossy side
 subblock intra prediction comes in at 3, and rate-distortion refinement of the
 whole-macroblock modes, the chroma mode and trellis quantization at 5. On the
-lossless side 0 is a single fast pass and the cross-colour transform comes in
+lossless side 0 is a single fast pass and the cross-color transform comes in
 at 6. [EncodeOptions.Exact] preserves the RGB of fully transparent pixels, which an
 encoder is otherwise free to rewrite.
 
