@@ -1,6 +1,10 @@
 package vp9
 
-import "github.com/gen2brain/vpx/internal/boolcoder"
+import (
+	"unsafe"
+
+	"github.com/gen2brain/vpx/internal/boolcoder"
+)
 
 const (
 	txMode4x4 = iota
@@ -160,6 +164,15 @@ type frameCounts struct {
 	skip         [3][2]uint32
 	mvJoints     [4]uint32
 	mvComps      [2]mvComponentCounts
+}
+
+func (c *frameCounts) add(o *frameCounts) {
+	n := int(unsafe.Sizeof(*c) / 4)
+	a := unsafe.Slice((*uint32)(unsafe.Pointer(c)), n)
+	b := unsafe.Slice((*uint32)(unsafe.Pointer(o)), n)
+	for i := range a {
+		a[i] += b[i]
+	}
 }
 
 func invRecenterNonneg(v, m int) int {

@@ -1,11 +1,16 @@
 package vp9
 
 import (
+	"runtime"
+
 	"github.com/gen2brain/vpx/internal/boolcoder"
 )
 
 // Decoder decodes a VP9 stream sample by sample. The zero value is ready to use.
 type Decoder struct {
+	// Threads bounds the goroutines decoding a frame; zero means GOMAXPROCS, one serial.
+	Threads int
+
 	// FrameSizeLimit bounds a frame's pixel area; zero is the default, negative none.
 	FrameSizeLimit int
 
@@ -97,6 +102,14 @@ func (r *refBuf) scaledY(v int) int {
 
 func validRefSize(refW, refH, w, h int) bool {
 	return 2*w >= refW && 2*h >= refH && w <= 16*refW && h <= 16*refH
+}
+
+func (d *Decoder) threads() int {
+	if d.Threads > 0 {
+		return d.Threads
+	}
+
+	return runtime.GOMAXPROCS(0)
 }
 
 func (d *Decoder) sizeLimit() int {

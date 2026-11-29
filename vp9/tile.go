@@ -2,6 +2,7 @@ package vp9
 
 import (
 	"encoding/binary"
+	"sync"
 
 	"github.com/gen2brain/vpx/internal/boolcoder"
 )
@@ -18,6 +19,7 @@ type tile struct {
 	d          *Decoder
 	r          boolcoder.Decoder
 	counts     *frameCounts
+	own        frameCounts
 	miRowStart int
 	miRowEnd   int
 	miColStart int
@@ -90,10 +92,7 @@ func (d *Decoder) decodeTiles(data []byte) error {
 		}
 	}
 
-	var counts *frameCounts
-	if !h.parallelMode {
-		counts = &d.counts
-	}
+	workers := d.threads()
 	for r := range rows {
 		rowStart := tileOffset(r, d.miRows, h.tileRowsLog2)
 		rowEnd := tileOffset(r+1, d.miRows, h.tileRowsLog2)
@@ -101,7 +100,13 @@ func (d *Decoder) decodeTiles(data []byte) error {
 			t := &d.tiles[c]
 			t.d = d
 			t.err = nil
-			t.counts = counts
+			t.counts = nil
+			if !h.parallelMode {
+				if r == 0 {
+					t.own = frameCounts{}
+				}
+				t.counts = &t.own
+			}
 			t.miRowStart, t.miRowEnd = rowStart, rowEnd
 			t.miColStart = tileOffset(c, d.miCols, h.tileColsLog2)
 			t.miColEnd = tileOffset(c+1, d.miCols, h.tileColsLog2)
@@ -119,18 +124,47 @@ func (d *Decoder) decodeTiles(data []byte) error {
 			if t.r.Bit(128) != 0 {
 				return ErrInvalid
 			}
-			if err := t.decode(); err != nil {
+		}
+		if workers <= 1 || cols == 1 {
+			for c := range cols {
+				if err := d.tiles[c].decode(); err != nil {
+					return err
+				}
+			}
+
+			continue
+		}
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, workers)
+		for c := range cols {
+			t := &d.tiles[c]
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer wg.Done()
+				t.err = t.decode()
+				<-sem
+			}()
+		}
+		wg.Wait()
+		for c := range cols {
+			if err := d.tiles[c].err; err != nil {
 				return err
 			}
+		}
+	}
+	if !h.parallelMode {
+		for c := range cols {
+			d.counts.add(&d.tiles[c].own)
 		}
 	}
 
 	if d.lf.level != 0 {
 		d.loopFilterInit()
 		if d.cc.bitDepth == 8 {
-			loopFilterFrame(d, d.cur.p8, 8)
+			loopFilterFrame(d, d.cur.p8, 8, workers)
 		} else {
-			loopFilterFrame(d, d.cur.p16, d.cc.bitDepth)
+			loopFilterFrame(d, d.cur.p16, d.cc.bitDepth, workers)
 		}
 	}
 
@@ -138,6 +172,7 @@ func (d *Decoder) decodeTiles(data []byte) error {
 }
 
 func (t *tile) decode() error {
+	t.err = nil
 	for row := t.miRowStart; row < t.miRowEnd; row += 8 {
 		t.leftNonzero = [3][16]uint8{}
 		t.leftPartition = [8]uint8{}

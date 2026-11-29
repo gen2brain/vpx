@@ -1,5 +1,10 @@
 package vp9
 
+import (
+	"sync"
+	"sync/atomic"
+)
+
 type lfThresholds struct {
 	limit  [64]uint8
 	blimit [64]uint8
@@ -59,21 +64,66 @@ func uvTxSize(mi *modeInfo, ssX, ssY int) int {
 	return int(uvTxSizeLookup[mi.sbType][mi.txSize][ssX][ssY])
 }
 
-func loopFilterFrame[T pixel](d *Decoder, planes [3][]T, bd int) {
-	fb := d.cur
-	for row := 0; row < d.miRows; row += 8 {
-		for col := 0; col < d.miCols; col += 8 {
-			for plane := range 3 {
-				ssX, ssY := 0, 0
-				if plane > 0 {
-					ssX, ssY = fb.ssX, fb.ssY
-				}
-				for pass := range 2 {
-					loopFilterSB(d, planes[plane], fb.stride[plane], plane, pass, row, col, ssX, ssY, bd)
-				}
+func loopFilterFrame[T pixel](d *Decoder, planes [3][]T, bd, workers int) {
+	rows := (d.miRows + 7) >> 3
+	cols := (d.miCols + 7) >> 3
+	sb := func(r, c int) {
+		fb := d.cur
+		for plane := range 3 {
+			ssX, ssY := 0, 0
+			if plane > 0 {
+				ssX, ssY = fb.ssX, fb.ssY
+			}
+			for pass := range 2 {
+				loopFilterSB(d, planes[plane], fb.stride[plane], plane, pass, r*8, c*8, ssX, ssY, bd)
 			}
 		}
 	}
+	workers = min(workers, rows)
+	if workers <= 1 {
+		for r := range rows {
+			for c := range cols {
+				sb(r, c)
+			}
+		}
+
+		return
+	}
+	done := make([]atomic.Int32, rows)
+	var next atomic.Int32
+	var mu sync.Mutex
+	cond := sync.NewCond(&mu)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				r := int(next.Add(1)) - 1
+				if r >= rows {
+					return
+				}
+				for c := range cols {
+					if r > 0 {
+						need := int32(min(c+2, cols))
+						if done[r-1].Load() < need {
+							mu.Lock()
+							for done[r-1].Load() < need {
+								cond.Wait()
+							}
+							mu.Unlock()
+						}
+					}
+					sb(r, c)
+					done[r].Store(int32(c + 1))
+					mu.Lock()
+					cond.Broadcast()
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, pass, row, col, ssX, ssY, bd int) {
