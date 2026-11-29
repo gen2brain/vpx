@@ -215,6 +215,11 @@ func loopFilterSB[T pixel](d *Decoder, buf []T, stride, plane, pass, row, col, s
 }
 
 func filterRun[T pixel](buf []T, off, along, n, s, size, lim, blim, thr, bd int) {
+	if n == 8 && bd == 8 {
+		if b, ok := any(buf).([]uint8); ok && filterRun8(b, off, along, s, size, lim, blim, thr) {
+			return
+		}
+	}
 	for k := range n {
 		filterSample(buf, off+k*along, s, size, lim, blim, thr, bd)
 	}

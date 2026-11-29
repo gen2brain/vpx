@@ -236,3 +236,47 @@ func TestConv8KernelMatchesScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopFilterKernelsMatchScalar(t *testing.T) {
+	if lfAsm[0] == nil {
+		t.Skip("no kernel compiled in")
+	}
+	const stride = 48
+	r := rand.New(rand.NewPCG(3, 4))
+	want := make([]byte, stride*48)
+	got := make([]byte, stride*48)
+	for iter := range 30000 {
+		base := r.IntN(256)
+		noise := []int{0, 1, 2, 4, 16, 255}[r.IntN(6)]
+		for i := range want {
+			want[i] = uint8(min(max(base+r.IntN(noise+1)-noise/2, 0), 255))
+			if r.IntN(40) == 0 {
+				want[i] = uint8(r.IntN(256))
+			}
+		}
+		copy(got, want)
+		lvl := 1 + r.IntN(63)
+		sharp := r.IntN(8)
+		l := lvl >> (b2i(sharp > 0) + b2i(sharp > 4))
+		if sharp > 0 && l > 9-sharp {
+			l = 9 - sharp
+		}
+		l = max(l, 1)
+		lim, blim, thr := l, 2*(lvl+2)+l, lvl>>4
+		size := r.IntN(3)
+		along, s := 1, stride
+		if iter&1 == 1 {
+			along, s = stride, 1
+		}
+		off := 16*stride + 16 + r.IntN(8)
+		for k := range 8 {
+			filterSample(want, off+k*along, s, size, lim, blim, thr, 8)
+		}
+		if !filterRun8(got, off, along, s, size, lim, blim, thr) {
+			t.Fatalf("iter %d: kernel refused", iter)
+		}
+		if !bytes.Equal(want, got) {
+			t.Fatalf("iter %d: size %d along %d lim %d blim %d thr %d: kernel differs from scalar", iter, size, along, lim, blim, thr)
+		}
+	}
+}
