@@ -15,6 +15,9 @@ type Decoder struct {
 	// FrameSizeLimit bounds a frame's pixel area; zero is the default, negative none.
 	FrameSizeLimit int
 
+	// Accel decodes the frames when it is set. Set it before the first sample.
+	Accel Accelerator
+
 	hdr    frameHeader
 	cc     colorConfig
 	lf     loopFilter
@@ -214,30 +217,16 @@ func (d *Decoder) decodeFrame(data []byte) (*Picture, error) {
 	d.usePrevMVs = !h.errorResilient && d.width == d.lastWidth && d.height == d.lastHeight &&
 		!d.lastIntraOnly && d.lastShowFrame && d.lastFrameType != keyFrame && d.prevFrame != nil
 
-	d.fc = d.fcs[h.contextIdx]
-	d.counts = frameCounts{}
-	if err := d.readCompressedHeader(data[start : start+h.compressedSize]); err != nil {
-		d.releaseCur()
+	if d.Accel != nil {
+		if _, err := d.accelFrame(data, start); err != nil {
+			d.releaseCur()
 
-		return nil, err
-	}
-
-	if err := d.decodeTiles(data[start+h.compressedSize:]); err != nil {
-		d.releaseCur()
-
-		return nil, err
-	}
-
-	if !h.errorResilient && !h.parallelMode {
-		pre := &d.fcs[h.contextIdx]
-		adaptCoefProbs(&d.fc, pre, &d.counts, h.intra(), d.lastFrameType == keyFrame)
-		if !h.intra() {
-			adaptModeProbs(&d.fc, pre, &d.counts, h.interpFilter, d.txMode)
-			adaptMVProbs(&d.fc, pre, &d.counts, h.allowHP)
+			return nil, err
 		}
-	}
-	if h.refreshContext {
-		d.fcs[h.contextIdx] = d.fc
+	} else if err := d.decodeSoftware(data, start); err != nil {
+		d.releaseCur()
+
+		return nil, err
 	}
 
 	cur := d.cur
@@ -266,6 +255,34 @@ func (d *Decoder) decodeFrame(data []byte) (*Picture, error) {
 	}
 
 	return cur.picture(), nil
+}
+
+func (d *Decoder) decodeSoftware(data []byte, start int) error {
+	h := &d.hdr
+
+	d.fc = d.fcs[h.contextIdx]
+	d.counts = frameCounts{}
+	if err := d.readCompressedHeader(data[start : start+h.compressedSize]); err != nil {
+		return err
+	}
+
+	if err := d.decodeTiles(data[start+h.compressedSize:]); err != nil {
+		return err
+	}
+
+	if !h.errorResilient && !h.parallelMode {
+		pre := &d.fcs[h.contextIdx]
+		adaptCoefProbs(&d.fc, pre, &d.counts, h.intra(), d.lastFrameType == keyFrame)
+		if !h.intra() {
+			adaptModeProbs(&d.fc, pre, &d.counts, h.interpFilter, d.txMode)
+			adaptMVProbs(&d.fc, pre, &d.counts, h.allowHP)
+		}
+	}
+	if h.refreshContext {
+		d.fcs[h.contextIdx] = d.fc
+	}
+
+	return nil
 }
 
 func (d *Decoder) releaseCur() {
@@ -513,7 +530,15 @@ func (d *Decoder) resize(w, h int) error {
 
 func (d *Decoder) newFrame() {
 	d.releaseCur()
-	fb := d.pool.get(d.width, d.height, d.cc, d.miCols, d.miRows)
+
+	var fb *frameBuf
+	if d.Accel != nil {
+		fb = &frameBuf{accel: d.Accel, w: d.width, h: d.height, bitDepth: d.cc.bitDepth, ssX: d.cc.ssX, ssY: d.cc.ssY}
+		fb.refs.Store(1)
+	} else {
+		fb = d.pool.get(d.width, d.height, d.cc, d.miCols, d.miRows)
+	}
+
 	fb.colorSpace = d.cc.colorSpace
 	fb.fullRange = d.cc.fullRange
 	fb.renderW, fb.renderH = d.hdr.renderW, d.hdr.renderH

@@ -14,6 +14,8 @@ type mvRef struct {
 type frameBuf struct {
 	refs       atomic.Int32
 	pool       *framePool
+	accel      Accelerator
+	surface    any
 	w, h       int
 	bitDepth   int
 	ssX, ssY   int
@@ -34,6 +36,11 @@ func (fb *frameBuf) ref() {
 
 func (fb *frameBuf) unref() {
 	switch n := fb.refs.Add(-1); {
+	case n == 0 && fb.accel != nil:
+		if fb.surface != nil {
+			fb.accel.FreeSurface(fb.surface)
+			fb.surface = nil
+		}
 	case n == 0:
 		fb.pool.put(fb)
 	case n < 0:
@@ -70,6 +77,11 @@ func (fb *frameBuf) picture() *Picture {
 		p.Layout = 440
 	default:
 		p.Layout = 444
+	}
+	if fb.accel != nil {
+		p.Surface = fb.surface
+
+		return p
 	}
 	for i := range 3 {
 		w, h := fb.planeSize(i)

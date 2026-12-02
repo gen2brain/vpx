@@ -488,3 +488,118 @@ func TestTransformWideKernelsMatchScalar(t *testing.T) {
 		}
 	}
 }
+
+type fakeVP9Surface struct {
+	id             int
+	decoded, freed bool
+}
+
+type fakeVP9Accel struct {
+	t       *testing.T
+	name    string
+	live    int
+	next    int
+	decodes int
+}
+
+func (a *fakeVP9Accel) NewSurface(f AccelFormat) (any, error) {
+	if f.Width <= 0 || f.Height <= 0 || f.BitDepth < 8 {
+		a.t.Errorf("%s: surface format %+v", a.name, f)
+	}
+	a.live++
+	a.next++
+
+	return &fakeVP9Surface{id: a.next}, nil
+}
+
+func (a *fakeVP9Accel) FreeSurface(surface any) {
+	s := surface.(*fakeVP9Surface)
+	if s.freed {
+		a.t.Errorf("%s: surface %d freed twice", a.name, s.id)
+	}
+	s.freed = true
+	a.live--
+}
+
+func (a *fakeVP9Accel) Decode(f *AccelFrame) error {
+	a.decodes++
+	s, ok := f.Surface.(*fakeVP9Surface)
+	if !ok || s.freed {
+		a.t.Errorf("%s: decode into %v", a.name, f.Surface)
+
+		return nil
+	}
+	if f.Params.HeaderSize <= 0 || f.Params.CompressedSize <= 0 || f.Params.HeaderSize+f.Params.CompressedSize > len(f.Data) {
+		a.t.Errorf("%s: header %d + %d of %d bytes", a.name, f.Params.HeaderSize, f.Params.CompressedSize, len(f.Data))
+	}
+	for i, r := range f.Refs {
+		if r == nil {
+			continue
+		}
+		rs := r.(*fakeVP9Surface)
+		if rs.freed || !rs.decoded || f.Params.RefWidth[i] <= 0 {
+			a.t.Errorf("%s: reference %d is surface %d, freed %v, decoded %v", a.name, i, rs.id, rs.freed, rs.decoded)
+		}
+	}
+	if !f.Params.KeyFrame && !f.Params.IntraOnly {
+		for _, i := range f.Params.RefIdx {
+			if f.Refs[i] == nil {
+				a.t.Errorf("%s: inter frame refers to empty slot %d", a.name, i)
+			}
+		}
+	}
+	s.decoded = true
+
+	return nil
+}
+
+func TestAccelerator(t *testing.T) {
+	for name := range testStreams {
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples := ivfSamples(t, data)
+
+		type shown struct{ seq, w, h int }
+
+		var want, got []shown
+
+		var soft Decoder
+		a := &fakeVP9Accel{t: t, name: name}
+		hard := Decoder{Accel: a}
+
+		for _, s := range samples {
+			if err := soft.Send(s); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			for p, _ := soft.Receive(); p != nil; p, _ = soft.Receive() {
+				want = append(want, shown{p.Seq, p.Width, p.Height})
+				p.Release()
+			}
+
+			if err := hard.Send(s); err != nil {
+				t.Fatalf("%s: accelerated: %v", name, err)
+			}
+			for p, _ := hard.Receive(); p != nil; p, _ = hard.Receive() {
+				got = append(got, shown{p.Seq, p.Width, p.Height})
+				if sf, ok := p.Surface.(*fakeVP9Surface); !ok || !sf.decoded || sf.freed || p.Data[0] != nil {
+					t.Errorf("%s: picture %d with surface %v", name, p.Seq, p.Surface)
+				}
+				p.Release()
+			}
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: pictures %v, want %v", name, got, want)
+		}
+		if a.decodes == 0 {
+			t.Errorf("%s: nothing decoded", name)
+		}
+
+		hard.Flush()
+		if a.live != 0 {
+			t.Errorf("%s: %d surfaces left after Flush", name, a.live)
+		}
+	}
+}

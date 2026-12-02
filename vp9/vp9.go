@@ -70,6 +70,9 @@ type Picture struct {
 	// Seq numbers the Send call whose sample showed the picture, from zero.
 	Seq int
 
+	// Surface is the accelerator's memory of the frame, nil without one.
+	Surface any
+
 	fb *frameBuf
 }
 
