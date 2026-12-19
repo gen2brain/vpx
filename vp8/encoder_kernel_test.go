@@ -148,3 +148,29 @@ func TestReplayTokenRows(t *testing.T) {
 		t.Fatal("token replay across row boundaries differs from the bit writer")
 	}
 }
+
+func TestFTransformPairMatchesScalar(t *testing.T) {
+	if fTransform2Asm == nil {
+		t.Skip("no paired transform kernel compiled in")
+	}
+	r := rand.New(rand.NewPCG(63, 64))
+	var src, ref [4 * bps]byte
+	for iter := range 2048 {
+		for i := range src {
+			src[i], ref[i] = byte(r.Uint32()), byte(r.Uint32())
+		}
+		// Equal first and last rows exercise masked rounding in pass two.
+		if iter%2 == 0 {
+			copy(src[3*bps:], src[:bps])
+			copy(ref[3*bps:], ref[:bps])
+		}
+		s, d := r.IntN(bps-7), r.IntN(bps-7)
+		var want, got [32]int16
+		fTransformGo(src[:], ref[:], s, d, want[:16])
+		fTransformGo(src[:], ref[:], s+4, d+4, want[16:])
+		fTransform2Asm(src[:], ref[:], s, d, got[:])
+		if got != want {
+			t.Fatalf("iteration %d: pair = %v, want %v", iter, got, want)
+		}
+	}
+}

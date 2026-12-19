@@ -198,3 +198,26 @@ func TestOverlappingCopyCosts(t *testing.T) {
 		}
 	}
 }
+
+func TestChainMatchBoundaries(t *testing.T) {
+	// Exercise propagation at the length cap, including a period > 1.
+	for _, period := range []int{1, 2, 17, 257} {
+		pix := make([]uint32, 3*maxLength+13)
+		chain := make([]uint32, len(pix))
+		for i := range pix {
+			pix[i] = uint32(i % period)
+			chain[i] = ^uint32(0)
+			if i >= period {
+				chain[i] = uint32(i - period)
+			}
+		}
+		for _, low := range []bool{false, true} {
+			want, got := slices.Clone(chain), slices.Clone(chain)
+			fillChainMatchesGo(pix, want, 17, 257, 8, low)
+			fillChainMatches(pix, got, 17, 257, 8, low)
+			if !slices.Equal(got, want) {
+				t.Fatalf("chain differs at period %d, low effort %v", period, low)
+			}
+		}
+	}
+}
