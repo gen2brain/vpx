@@ -40,6 +40,7 @@ type segmentHeader struct {
 func (h *segmentHeader) parse(d *boolDec, p *proba) {
 	h.enabled = d.Flag()
 	if !h.enabled {
+		h.updateMap = false
 		return
 	}
 

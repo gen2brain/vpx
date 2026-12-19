@@ -1,6 +1,143 @@
 package vp8
 
-import "math"
+import (
+	"encoding/binary"
+	"math"
+)
+
+const maxLevelTable = maxLevel + 1
+
+type ctxCosts struct {
+	small  [16]uint16
+	eob    uint16
+	notEob uint16
+	zero   uint16
+	lvl    [10]uint16
+}
+
+type levelCostTables struct {
+	bands [numBlockTypes][numBands][numCtx]ctxCosts
+	ptr   [numBlockTypes][17]*[numCtx]ctxCosts
+}
+
+var levelCat, levelTailCost = func() ([maxLevelTable]uint8, [maxLevelTable]uint16) {
+	var cat [maxLevelTable]uint8
+	var tail [maxLevelTable]uint16
+
+	for v := 1; v < maxLevelTable; v++ {
+		switch {
+		case v <= 4:
+			cat[v] = uint8(v - 1)
+		case v < 7:
+			cat[v] = 4
+			tail[v] = uint16(probCost(159, v-5))
+		case v < 11:
+			cat[v] = 5
+			tail[v] = uint16(probCost(165, (v-7)>>1) + probCost(145, (v-7)&1))
+		default:
+			c := 0
+			for c < 3 && v >= 3+8<<(c+1) {
+				c++
+			}
+			cat[v] = uint8(6 + c)
+			probs := catProbs[c]
+			rem := v - (3 + 8<<c)
+			cost := 0
+			for i, prob := range probs {
+				cost += probCost(prob, (rem>>(len(probs)-1-i))&1)
+			}
+			tail[v] = uint16(cost)
+		}
+	}
+
+	return cat, tail
+}()
+
+func (t *levelCostTables) build(p *proba) {
+	for ty := range numBlockTypes {
+		for b := range numBands {
+			for c := range numCtx {
+				pr := &p.bands[ty][b][c]
+				dst := &t.bands[ty][b][c]
+
+				dst.eob = uint16(probCost(pr[0], 0))
+				dst.notEob = uint16(probCost(pr[0], 1))
+				dst.zero = uint16(probCost(pr[1], 0))
+
+				nzBase := probCost(pr[1], 1) + 256
+				dst.lvl[0] = uint16(nzBase + probCost(pr[2], 0))
+
+				large := nzBase + probCost(pr[2], 1)
+				small := large + probCost(pr[3], 0)
+				dst.lvl[1] = uint16(small + probCost(pr[4], 0))
+				s34 := small + probCost(pr[4], 1)
+				dst.lvl[2] = uint16(s34 + probCost(pr[5], 0))
+				dst.lvl[3] = uint16(s34 + probCost(pr[5], 1))
+
+				big := large + probCost(pr[3], 1)
+				mid := big + probCost(pr[6], 0)
+				dst.lvl[4] = uint16(mid + probCost(pr[7], 0))
+				dst.lvl[5] = uint16(mid + probCost(pr[7], 1))
+
+				catBase := big + probCost(pr[6], 1)
+				for k := range 4 {
+					bit1 := k >> 1
+					dst.lvl[6+k] = uint16(catBase + probCost(pr[8], bit1) + probCost(pr[9+bit1], k&1))
+				}
+
+				// After a zero, the next symbol has no end-of-block bit.
+				// Include it in the other contexts for the common levels.
+				extra := uint16(0)
+				if c != 0 {
+					extra = dst.notEob
+				}
+				dst.small[0] = extra + dst.zero
+				for v := 1; v < len(dst.small); v++ {
+					dst.small[v] = extra + dst.lvl[levelCat[v]] + levelTailCost[v]
+				}
+			}
+		}
+
+		for n := range 17 {
+			t.ptr[ty][n] = &t.bands[ty][coeffBands[n]]
+		}
+	}
+}
+
+func coeffCostFast(bands *[17]*[numCtx]ctxCosts, ctx, first int, levels []int16, nz int) int {
+	c := &bands[first][ctx]
+	if first >= nz {
+		return int(c.eob)
+	}
+
+	// The first symbol always carries an end-of-block decision, even
+	// when neither neighboring block has nonzero coefficients.
+	cost := 0
+	if ctx == 0 {
+		cost = int(c.notEob)
+	}
+	for n := first; n < nz; n++ {
+		// Level signs are unpredictable. Take the magnitude without a branch.
+		level := levels[n]
+		sign := level >> 15
+		v := int(uint16((level ^ sign) - sign))
+		if v < len(c.small) {
+			cost += int(c.small[v])
+		} else {
+			if ctx != 0 {
+				cost += int(c.notEob)
+			}
+			cost += int(c.lvl[levelCat[v]]) + int(levelTailCost[v])
+		}
+		ctx = min(v, 2)
+		c = &bands[n+1][ctx]
+	}
+	if nz < 16 {
+		cost += int(c.eob)
+	}
+
+	return cost
+}
 
 var bitCost = func() [257]uint16 {
 	var t [257]uint16
@@ -151,22 +288,26 @@ func coeffCost(bands *[17]*bandProbs, ctx, first int, levels []int16, nz int) in
 	return cost
 }
 
-func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (int, uint32, bool) {
-	b := e.rec.yuv[:]
+func (e *mbEncoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (int, uint32, bool) {
+	b := e.row.yuv[:]
 
-	e.rec.fillTopRight(mbX, mbY)
+	e.row.fillTopRight(mbX, mbY)
 
-	top := e.topB[4*mbX : 4*mbX+4 : 4*mbX+4]
+	top := e.frame.rec.intraT[4*mbX : 4*mbX+4 : 4*mbX+4]
 	left := &e.leftB
 
 	levels := &e.i4Levels
 	coeffs := &e.i4Coeffs
 
-	score := 0
+	// fixedCostsI16 includes its type bit. Charge Intra4 its own bit once.
+	score := e.lambdaMode * probCost(145, 0)
 	header := 0
 	bits := uint32(0)
 
-	var tnz, lnz [4]int
+	tnz, lnz := e.topNZ, e.leftNZ
+	costs3 := &e.frame.costs.ptr[3]
+	modes := e.frame.i4Modes
+	refine := e.frame.trellis && !e.frame.trellisAll
 
 	for n := range 16 {
 		off := yOff + scan[n]
@@ -175,50 +316,77 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 		probs := &bModeCost[top[x]][left[y]]
 
 		bestScore, bestMode, bestNz := math.MaxInt, 0, 0
+		modeScore := 0
+		ctx := tnz[x] + lnz[y]
+		var bestRec [4]uint32
 
-		for mode := range numBModes {
-			predLuma4[mode](b, off)
-			fTransform(e.sc[:], b, off, off, coeffs[:])
-
-			nz := quantizeBlock(coeffs[:], levels[:], &e.y1, 0)
-
-			if nz > 0 {
-				transformOne(coeffs[:], b, off)
+		for mode := range modes {
+			rate := int(probs[mode])
+			if e.lambdaI4*rate >= bestScore {
+				continue
 			}
 
-			s := 256*sse(e.sc[:], b, off, 4) + e.lambdaMode*int(probs[mode])
+			predLuma4[mode](b, off)
+			fTransformFast(e.sc[:], b, off, off, coeffs[:])
+
+			var nz int
+			if e.frame.trellisAll {
+				nz = trellisQuantizeCosts(costs3, coeffs[:], levels[:], &e.y1, ctx, 0, e.lambdaTrellisI4)
+			} else {
+				nz = quantizeBlockFast(coeffs[:], levels[:], &e.y1, 0)
+			}
+
+			if nz > 0 {
+				transformOneFast(coeffs[:], b, off)
+			}
+
+			distortion := 256 * sseFast(e.sc[:], b, off, 4)
+			s := distortion + e.lambdaI4*rate
 
 			if s >= bestScore {
 				continue
 			}
 
-			s += e.lambdaMode * coeffCost(&e.proba.bandsPtr[3], 0, 0, levels[:], nz)
+			residual := coeffCostFast(costs3, ctx, 0, levels[:], nz)
+			s += e.lambdaI4Residual * residual
 
 			if s < bestScore {
 				bestScore, bestMode, bestNz = s, mode, nz
+				// Compare against Intra16 with the same rate weight.
+				modeScore = distortion + e.lambdaMode*(rate+residual)
 
 				copy(m.coeffs[16*n:16*n+16], coeffs[:])
 				copy(lv.levels[n][:], levels[:])
+				if !refine {
+					bestRec[0] = binary.LittleEndian.Uint32(b[off : off+4])
+					bestRec[1] = binary.LittleEndian.Uint32(b[off+bps : off+bps+4])
+					bestRec[2] = binary.LittleEndian.Uint32(b[off+2*bps : off+2*bps+4])
+					bestRec[3] = binary.LittleEndian.Uint32(b[off+3*bps : off+3*bps+4])
+				}
 			}
 		}
 
-		predLuma4[bestMode](b, off)
+		if refine {
+			predLuma4[bestMode](b, off)
+			fTransformFast(e.sc[:], b, off, off, coeffs[:])
 
-		if e.trellis {
-			fTransform(e.sc[:], b, off, off, coeffs[:])
-
-			bestNz = e.trellisQuantize(coeffs[:], levels[:], &e.y1, 3, tnz[x]+lnz[y], 0, e.lambdaTrellisI4)
+			bestNz = trellisQuantizeCosts(costs3, coeffs[:], levels[:], &e.y1, ctx, 0, e.lambdaTrellisI4)
 
 			copy(m.coeffs[16*n:16*n+16], coeffs[:])
 			copy(lv.levels[n][:], levels[:])
+
+			if bestNz > 0 {
+				transformOneFast(m.coeffs[16*n:16*n+16], b, off)
+			}
+		} else {
+			binary.LittleEndian.PutUint32(b[off:off+4], bestRec[0])
+			binary.LittleEndian.PutUint32(b[off+bps:off+bps+4], bestRec[1])
+			binary.LittleEndian.PutUint32(b[off+2*bps:off+2*bps+4], bestRec[2])
+			binary.LittleEndian.PutUint32(b[off+3*bps:off+3*bps+4], bestRec[3])
 		}
 
 		tnz[x] = b2i(bestNz > 0)
 		lnz[y] = tnz[x]
-
-		if bestNz > 0 {
-			transformOne(m.coeffs[16*n:16*n+16], b, off)
-		}
 
 		m.imodes[n] = uint8(bestMode)
 		lv.nz[n] = bestNz
@@ -228,9 +396,9 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 		left[y] = uint8(bestMode)
 
 		header += int(probs[bestMode])
-		score += bestScore
+		score += modeScore
 
-		if header > e.i4HeaderBits || score >= limit {
+		if header > e.frame.i4HeaderBits || score >= limit {
 			return 0, 0, false
 		}
 	}

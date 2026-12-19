@@ -247,19 +247,26 @@ func (e *Encoder) pickInter(mbX, mbY int, m *mbData, lv *mbLevels) int {
 		{mode: mvNew, mv: found, rate: toNew + probCost(notSplit, 0) + mvCost(&e.rec.mvProbs, delta)},
 	}
 
-	out, score := cands[0], math.MaxInt
+	out, score, bestLuma := cands[0], math.MaxInt, 0
 
 	for _, c := range cands {
 		e.setInter(mbX, mbY, m, c, b)
 
 		m.nonZeroY = e.transformLuma(m, lv, false)
 
-		if s := e.lumaScore(m, lv, c.rate); s < score {
-			out, score = c, s
+		// Similar luma predictions can point at very different colors.
+		// Use chroma to rank vectors, keeping the intra comparison luma-only.
+		luma := e.lumaScore(m, lv, c.rate, score)
+		if luma >= score {
+			continue
+		}
+		uv := sse(e.sc[:], e.rec.yuv[:], uOff, 8) + sse(e.sc[:], e.rec.yuv[:], vOff, 8)
+		if s := luma + 16*uv; s < score {
+			out, score, bestLuma = c, s, luma
 		}
 	}
 
 	e.setInter(mbX, mbY, m, out, b)
 
-	return score
+	return bestLuma
 }

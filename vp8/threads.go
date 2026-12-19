@@ -250,7 +250,7 @@ func (e *Encoder) writeRows(p *encPipeline) {
 		msg := <-p.tok
 		lv := p.rows[msg.slot]
 
-		e.ctx[0] = mbCtx{}
+		e.writeLeftCtx = mbCtx{}
 
 		for mbX := range e.mbW {
 			e.writeMB(mbX, &lv[mbX], e.info[msg.row*e.mbW+mbX])
@@ -261,20 +261,24 @@ func (e *Encoder) writeRows(p *encPipeline) {
 }
 
 func (e *Encoder) encodeRows() {
-	if !e.pipelined() {
-		for mbY := range e.mbH {
-			e.rec.initScanline()
-			e.rec.initRowContext(mbY)
+	if n := e.wavefrontWorkers(); n > 1 {
+		e.encodeRowsWavefront(n)
+		return
+	}
 
-			e.ctx[0] = mbCtx{}
-			e.leftB = [4]uint8{}
+	// A single token writer can fill pages across scanline boundaries,
+	// avoiding a partially filled page per row on narrow frames.
+	e.rowToks = e.rowToks[:1]
+	e.tokens.beginRow(&e.rowToks[0])
+	defer e.tokens.endRow()
+
+	if e.keyFrame || !e.pipelined() {
+		for mbY := range e.mbH {
+			e.startRow(mbY)
+			e.writeLeftCtx = mbCtx{}
 
 			for mbX := range e.mbW {
-				e.loadSource(mbX, mbY)
-				e.rec.loadNeighbors(mbX, mbY)
-				e.codeMB(mbX, mbY, &e.lv)
-				e.rec.reconstructMB(&e.rec.mb, mbX, mbY)
-
+				e.codeMB(mbX, mbY, &e.lv, true)
 				if e.rec.filterType > 0 {
 					e.rec.fInfoRow[mbX] = e.rec.mb.filterFlags()
 				}
@@ -284,8 +288,6 @@ func (e *Encoder) encodeRows() {
 				e.rec.filterRow(e.rec.fInfoRow, mbY)
 			}
 		}
-
-		e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
 
 		return
 	}
@@ -300,17 +302,9 @@ func (e *Encoder) encodeRows() {
 		slot := <-p.free
 		lv := p.rows[slot]
 
-		e.rec.initScanline()
-		e.rec.initRowContext(mbY)
-
-		e.leftB = [4]uint8{}
-
+		e.startRow(mbY)
 		for mbX := range e.mbW {
-			e.loadSource(mbX, mbY)
-			e.rec.loadNeighbors(mbX, mbY)
-			e.analyzeMB(mbX, mbY, &lv[mbX])
-			e.rec.reconstructMB(&e.rec.mb, mbX, mbY)
-
+			e.codeMB(mbX, mbY, &lv[mbX], false)
 			if e.rec.filterType > 0 {
 				e.rec.fInfoRow[mbX] = e.rec.mb.filterFlags()
 			}
@@ -324,8 +318,6 @@ func (e *Encoder) encodeRows() {
 	}
 
 	p.wg.Wait()
-
-	e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
 }
 
 func (d *Decoder) startParse(mbY int) {

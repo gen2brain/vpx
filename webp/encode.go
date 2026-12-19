@@ -1,9 +1,11 @@
 package webp
 
 import (
+	"encoding/binary"
 	"image"
 	"image/color"
 	"io"
+	"runtime"
 	"sync"
 
 	"github.com/gen2brain/vpx/vp8"
@@ -50,14 +52,11 @@ func (e *encoder) toARGB(m image.Image) []uint32 {
 
 	switch src := m.(type) {
 	case *image.NRGBA:
+		w := b.Dx()
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			row := src.Pix[src.PixOffset(b.Min.X, y):]
-
-			for x := range b.Dx() {
-				p := row[4*x : 4*x+4 : 4*x+4]
-				px[i] = uint32(p[3])<<24 | uint32(p[0])<<16 | uint32(p[1])<<8 | uint32(p[2])
-				i++
-			}
+			nrgbaRowToARGB(px[i:i+w], row, w)
+			i += w
 		}
 	case *image.RGBA:
 		for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -110,11 +109,12 @@ type span struct {
 }
 
 type encoder struct {
-	lossless losslessEncoder
-	lossy    vp8.Encoder
-	argb     []uint32
-	alpha    []uint32
-	yuv      *image.NYCbCrA
+	lossless  losslessEncoder
+	lossy     vp8.Encoder
+	argb      []uint32
+	yuv       image.YCbCr
+	planes    []byte
+	alphaDone chan []byte
 
 	pic    vp8.Picture
 	chunks [2]chunkOut
@@ -149,12 +149,20 @@ func putEncoder(e *encoder) {
 	encoderPool.Put(e)
 }
 
-func (e *encoder) picture(px []uint32, width, height int) *vp8.Picture {
-	if e.yuv == nil || e.yuv.Rect.Dx() != width || e.yuv.Rect.Dy() != height {
-		e.yuv = image.NewNYCbCrA(image.Rect(0, 0, width, height), image.YCbCrSubsampleRatio420)
+func (e *encoder) picture(width, height int) *vp8.Picture {
+	// Repartition the same backing store when a batch changes dimensions.
+	ySize := width * height
+	cw := (width + 1) / 2
+	cSize := cw * ((height + 1) / 2)
+	e.planes = grow(e.planes, ySize+2*cSize)
+	e.yuv = image.YCbCr{
+		Y:       e.planes[:ySize:ySize],
+		Cb:      e.planes[ySize : ySize+cSize : ySize+cSize],
+		Cr:      e.planes[ySize+cSize:],
+		YStride: width, CStride: cw,
+		SubsampleRatio: image.YCbCrSubsampleRatio420,
+		Rect:           image.Rect(0, 0, width, height),
 	}
-
-	argbToYUVA(px, width, height, e.yuv)
 
 	e.pic = vp8.Picture{
 		Y: e.yuv.Y, U: e.yuv.Cb, V: e.yuv.Cr,
@@ -193,6 +201,12 @@ func (e *encoder) yuvPlanes(m image.Image) (*vp8.Picture, []byte, int) {
 		return nil, nil, 0
 	}
 
+	if alpha == nil {
+		pic := e.picture(b.Dx(), b.Dy())
+		jpegToYUV(src, &e.yuv)
+		return pic, nil, 0
+	}
+
 	ci := src.COffset(b.Min.X, b.Min.Y)
 
 	e.pic = vp8.Picture{
@@ -208,37 +222,97 @@ func (e *encoder) yuvPlanes(m image.Image) (*vp8.Picture, []byte, int) {
 	return &e.pic, alpha, aStride
 }
 
-func (e *encoder) alphaFromARGB(px []uint32) bool {
-	e.alpha = grow(e.alpha, len(px))
-
+// Once downsampling is complete the ARGB scratch can hold the alpha image.
+func alphaFromARGB(px []uint32) bool {
+	n := len(px)
+	i := 0
 	opaque := true
 
-	for i, v := range px {
-		a := v >> 24
-		opaque = opaque && a == 0xff
-
-		e.alpha[i] = argbBlack | a<<8
+	for ; i+3 < n; i += 4 {
+		if (px[i] & px[i+1] & px[i+2] & px[i+3]) < argbBlack {
+			opaque = false
+			break
+		}
 	}
 
-	return !opaque
+	if opaque {
+		for ; i < n; i++ {
+			if px[i] < argbBlack {
+				opaque = false
+				break
+			}
+		}
+	}
+
+	if opaque {
+		return false
+	}
+
+	for j, v := range px {
+		px[j] = argbBlack | (v>>24)<<8
+	}
+
+	return true
 }
 
 func (e *encoder) alphaFromPlane(a []byte, stride, width, height int) bool {
-	e.alpha = grow(e.alpha, width*height)
-
 	opaque := true
 
 	for y := range height {
 		row := a[y*stride : y*stride+width]
-		dst := e.alpha[y*width : y*width+width]
+		x := 0
+		for ; x+7 < width; x += 8 {
+			if binary.LittleEndian.Uint64(row[x:]) != ^uint64(0) {
+				opaque = false
+				break
+			}
+		}
+		if opaque {
+			for ; x < width; x++ {
+				if row[x] != 0xff {
+					opaque = false
+					break
+				}
+			}
+		}
+		if !opaque {
+			break
+		}
+	}
+
+	if opaque {
+		return false
+	}
+
+	e.argb = grow(e.argb, width*height)
+
+	for y := range height {
+		row := a[y*stride : y*stride+width]
+		dst := e.argb[y*width : y*width+width]
 
 		for x, v := range row {
-			opaque = opaque && v == 0xff
 			dst[x] = argbBlack | uint32(v)<<8
 		}
 	}
 
-	return !opaque
+	return true
+}
+
+// Split one frame's goroutine budget between VP8 and the alpha stream.
+// Resolve the default first so reserving a worker never passes zero to VP8.
+func frameWorkers(o EncodeOptions, pixels int, transparent bool) (int, bool) {
+	n := o.Threads
+	if n == 0 {
+		n = runtime.GOMAXPROCS(0)
+	}
+	if n > 1 && transparent && (pixels >= 65536 || o.Method >= 3 && pixels >= 16384) {
+		return n - 1, true
+	}
+	return max(1, n), false
+}
+
+func runAlphaEncode(e *encoder, width, height int, o EncodeOptions) {
+	e.alphaDone <- e.lossless.encodeAlpha(e.argb, width, height, o)
 }
 
 func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error) {
@@ -266,18 +340,36 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 
 	switch {
 	case pic == nil:
-		px := e.toARGB(m)
-		pic = e.picture(px, width, height)
-		transparent = e.alphaFromARGB(px)
+		pic = e.picture(width, height)
+		if !e.downsampleOpaque(m) {
+			px := e.toARGB(m)
+			downsampleARGB(px, &e.yuv)
+			transparent = alphaFromARGB(px)
+			if transparent && !o.Exact {
+				cleanupTransparent(&e.yuv, px)
+			}
+		}
 	case alpha != nil:
 		transparent = e.alphaFromPlane(alpha, stride, width, height)
 	}
 
-	data, err := e.lossy.Encode(pic, vp8.EncodeOptions{
+	var alphaPayload []byte
+	workers, parallelAlpha := frameWorkers(o, width*height, transparent)
+	if parallelAlpha {
+		if e.alphaDone == nil {
+			e.alphaDone = make(chan []byte, 1)
+		}
+		go runAlphaEncode(e, width, height, o)
+	}
+
+	data, err := e.lossy.EncodeStill(pic, vp8.EncodeOptions{
 		Quality: o.Quality,
 		Method:  o.Method,
-		Threads: o.Threads,
+		Threads: workers,
 	})
+	if parallelAlpha {
+		alphaPayload = <-e.alphaDone
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +380,11 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 		return e.chunks[:1], nil
 	}
 
-	e.chunks[0] = chunkOut{id: fccALPH, payload: e.lossless.encodeAlpha(e.alpha, width, height, o)}
+	if !parallelAlpha {
+		alphaPayload = e.lossless.encodeAlpha(e.argb, width, height, o)
+	}
+
+	e.chunks[0] = chunkOut{id: fccALPH, payload: alphaPayload}
 	e.chunks[1] = chunkOut{id: fccVP8, payload: data}
 
 	return e.chunks[:2], nil

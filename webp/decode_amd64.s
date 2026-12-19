@@ -122,3 +122,39 @@ one:
 
 done:
 	RET
+
+// func nrgbaToARGBAsm(dst *uint32, src *byte, n int)
+TEXT ·nrgbaToARGBAsm(SB), NOSPLIT, $0-24
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	MOVQ n+16(FP), CX
+	PCMPEQL X3, X3
+	PSLLW $8, X3
+loop:
+	CMPQ CX, $4
+	JLT tail
+	MOVOU (SI), X0
+	MOVOU X3, X1
+	PANDN X0, X1
+	PAND X3, X0
+	PSHUFLW $0xb1, X1, X1
+	PSHUFHW $0xb1, X1, X1
+	POR X1, X0
+	MOVOU X0, (DI)
+	ADDQ $16, SI
+	ADDQ $16, DI
+	SUBQ $4, CX
+	JMP loop
+tail:
+	TESTQ CX, CX
+	JZ done
+	MOVL (SI), AX
+	BSWAPL AX
+	RORL $8, AX
+	MOVL AX, (DI)
+	ADDQ $4, SI
+	ADDQ $4, DI
+	DECQ CX
+	JMP tail
+done:
+	RET

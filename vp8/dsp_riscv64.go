@@ -21,7 +21,7 @@ func sseRVV(a, b *byte, size int) int
 func trueMotionRVV(b *byte, stride, size int)
 
 //go:noescape
-func fTransformRVV(src, ref *byte, out *int16)
+func fTransformRVV(src, ref *byte, out *int16, lanes int)
 
 //go:noescape
 func quantizeRVV(in, out *int16, m *qmatrix)
@@ -90,7 +90,11 @@ func dspInit() {
 	}
 
 	fTransformAsm = func(src, ref []byte, sOff, rOff int, out []int16) {
-		fTransformRVV(&src[sOff], &ref[rOff], &out[0])
+		fTransformRVV(&src[sOff], &ref[rOff], &out[0], 4)
+	}
+
+	fTransform2Asm = func(src, ref []byte, sOff, rOff int, out []int16) {
+		fTransformRVV(&src[sOff], &ref[rOff], &out[0], 8)
 	}
 
 	quantizeAsm = func(in, out []int16, m *qmatrix) {

@@ -1,6 +1,7 @@
 package vp8
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -216,6 +217,7 @@ func TestLevelCostMatchesCoeffCost(t *testing.T) {
 	var e Encoder
 
 	e.proba.reset()
+	e.costs.build(&e.proba)
 
 	for range 20000 {
 		var levels [16]int16
@@ -249,6 +251,9 @@ func TestLevelCostMatchesCoeffCost(t *testing.T) {
 
 		bands := &e.proba.bandsPtr[ty]
 		want := coeffCost(bands, ctx0, first, levels[:], nz)
+		if fast := coeffCostFast(&e.costs.ptr[ty], ctx0, first, levels[:], nz); fast != want {
+			t.Fatalf("cached coefficient cost %d, want %d", fast, want)
+		}
 
 		got := 0
 		ctx := ctx0
@@ -377,5 +382,186 @@ func TestEncodeInterNeedsKeyFrame(t *testing.T) {
 
 	if _, err := e.EncodeInter(movingPicture(80, 48, 1), EncodeOptions{Quality: 80}); err != ErrInvalid {
 		t.Fatalf("inter frame at a new size: %v, want ErrInvalid", err)
+	}
+}
+
+func TestModeSearchEffort(t *testing.T) {
+	src := testPicture(161, 129)
+	var e Encoder
+	var m5 []byte
+	for _, method := range []int{5, 6, 2, 1} {
+		frame, err := e.Encode(src, EncodeOptions{Method: method, Quality: 75, Threads: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch method {
+		case 5:
+			m5 = bytes.Clone(frame)
+		case 6:
+			if bytes.Equal(frame, m5) {
+				t.Fatal("full trellis search produced the same frame as final refinement")
+			}
+		case 1, 2:
+			found := false
+			for _, mb := range e.info {
+				if !mb.i4x4 {
+					continue
+				}
+				found = true
+				for _, mode := range mb.imodes {
+					if mode != bDCPred && mode != bTMPred {
+						t.Fatalf("unexpected fast Intra4 mode %d", mode)
+					}
+				}
+			}
+			if found != (method == 2) {
+				t.Fatalf("method %d: found Intra4 = %v", method, found)
+			}
+		}
+	}
+}
+
+func TestModeSearchContext(t *testing.T) {
+	// Compare the independent mode search and token writer contexts across
+	// mixed block types, including skipped macroblocks and row boundaries.
+	var e Encoder
+	e.mbW = 5
+	e.mbH = 6
+	e.rdUV = true
+	e.rec.mbCtx = make([]mbCtx, e.mbW+1)
+	e.alloc()
+	rng := rand.New(rand.NewPCG(13, 37))
+
+	for y := range e.mbH {
+		e.startRow(y)
+		e.tokens.beginRow(&e.rowToks[y])
+		e.writeLeftCtx = mbCtx{}
+		for x := range e.mbW {
+			e.loadContext(x)
+			top, left := e.ctx[x], e.writeLeftCtx
+			if e.topUV != top.nz>>4 || e.leftUV != left.nz>>4 {
+				t.Fatalf("block %d,%d: UV context mismatch", x, y)
+			}
+			if e.dcNZ != int(top.nzDC+left.nzDC) {
+				t.Fatalf("block %d,%d: Y2 context mismatch", x, y)
+			}
+			for i := range 4 {
+				if e.topNZ[i] != int(top.nz>>i&1) || e.leftNZ[i] != int(left.nz>>i&1) {
+					t.Fatalf("block %d,%d: edge %d context mismatch", x, y, i)
+				}
+			}
+
+			var lv mbLevels
+			m := mbInfo{i4x4: (x+y)%2 == 0, skip: (x+2*y)%3 == 0}
+			if !m.skip {
+				for n := 16; n < 24; n++ {
+					lv.nz[n] = rng.IntN(2)
+					lv.levels[n][0] = int16(lv.nz[n])
+				}
+				first := b2i(!m.i4x4)
+				for n := range 16 {
+					lv.nz[n] = first + rng.IntN(2)
+					if lv.nz[n] > first {
+						lv.levels[n][first] = 1
+					}
+				}
+				if !m.i4x4 {
+					lv.nz[y2Block] = 1
+					lv.levels[y2Block][0] = 1
+				}
+			}
+			e.saveContext(x, &lv, m.i4x4)
+			e.writeMB(x, &lv, m)
+		}
+		e.tokens.endRow()
+	}
+}
+
+func TestSkipProbabilityWithoutSkippedBlocks(t *testing.T) {
+	e := Encoder{info: make([]mbInfo, 8)}
+	e.skipProbability()
+	if e.useSkip {
+		t.Fatal("signalling skips on a frame without skipped macroblocks")
+	}
+	e.info[0].skip = true
+	e.skipProbability()
+	if !e.useSkip {
+		t.Fatal("skipped macroblock needs a skip flag")
+	}
+}
+
+func TestEncodeStillMatchesVideo(t *testing.T) {
+	var still, video Encoder
+	rng := rand.New(rand.NewPCG(25, 41))
+	for _, size := range [][2]int{{269, 259}, {17, 13}, {1, 1025}, {269, 259}} {
+		pic := testPicture(size[0], size[1])
+		for i := range pic.Y {
+			pic.Y[i] = byte(rng.Uint32())
+		}
+		for _, method := range []int{0, 4, 6} {
+			o := EncodeOptions{Quality: 90, Method: method, Threads: 1}
+			want, err := video.Encode(pic, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, workers := range []int{4, 1} {
+				o.Threads = workers
+				got, err := still.EncodeStill(pic, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("%v method %d workers %d: different key frame", size, method, workers)
+				}
+				if len(still.rec.frames) != 0 || still.rec.pic.Y != nil {
+					t.Fatal("still encoder allocated a reference frame")
+				}
+			}
+		}
+	}
+	pic := testPicture(269, 259)
+	o := EncodeOptions{Quality: 75, Method: 4, Threads: 4}
+	for i := range 2 {
+		if _, err := still.EncodeStill(pic, o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := still.EncodeInter(pic, o); err != ErrInvalid {
+			t.Fatal("inter frame accepted after EncodeStill")
+		}
+		if _, err := still.Encode(pic, o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := still.EncodeInter(pic, o); err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+}
+
+func TestTokenPages(t *testing.T) {
+	var e mbEncoder
+	var row tokenRow
+	var levels [16]int16
+	for i := range levels {
+		levels[i] = maxLevel
+		if i&1 != 0 {
+			levels[i] = -maxLevel
+		}
+	}
+	for _, blocks := range []int{175, 0, 1, 240, 180} {
+		e.tokens.beginRow(&row)
+		for range blocks {
+			e.recordCoeffs(3, 0, 0, levels[:], 16)
+		}
+		e.tokens.endRow()
+		total := 0
+		for _, page := range row {
+			if len(page) == 0 || cap(page) != tokenPageSize {
+				t.Fatalf("page length %d, cap %d", len(page), cap(page))
+			}
+			total += len(page)
+		}
+		if total != blocks*16*19 {
+			t.Fatalf("%d blocks produced %d tokens", blocks, total)
+		}
 	}
 }

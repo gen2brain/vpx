@@ -1,17 +1,16 @@
 package vp8
 
 const (
-	trellisMinDelta = 0
-	trellisDeltas   = trellisMinDelta + 2
-	trellisDead     = int64(1) << 55
-	trellisDistMul  = 256
+	trellisDeltas  = 2
+	trellisDead    = int64(1) << 55
+	trellisDistMul = 256
 )
 
 var trellisWeights = [16]int64{
-	16, 16, 16, 16,
-	16, 16, 16, 16,
-	16, 16, 16, 16,
-	16, 16, 16, 16,
+	30, 27, 19, 11,
+	27, 24, 17, 10,
+	19, 17, 12, 8,
+	11, 10, 8, 6,
 }
 
 type trellisNode struct {
@@ -45,9 +44,11 @@ func levelCost(p *[numProbas]uint8, ctx, level int) int {
 	return cost + probCost(p[2], 1) + largeValueCost(p, int32(level))
 }
 
-func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first, lambda int) int {
-	bands := &e.proba.bandsPtr[ty]
+func (e *mbEncoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first, lambda int) int {
+	return trellisQuantizeCosts(&e.frame.costs.ptr[ty], in, out, mtx, ctx0, first, lambda)
+}
 
+func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qmatrix, ctx0, first, lambda int) int {
 	var (
 		nodes [16][trellisDeltas]trellisNode
 		state [2][trellisDeltas]trellisState
@@ -70,19 +71,17 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 		last++
 	}
 
-	lastProba := bands[first][ctx0][0]
-
-	bestScore := int64(probCost(lastProba, 0)) * int64(lambda)
-	bestLast, bestLevel, bestPrev := -1, 0, 0
+	c0 := &bands[first][ctx0]
+	bestScore := int64(c0.eob) * int64(lambda)
+	bestLast, bestLevel := -1, 0
 
 	entry := 0
 	if ctx0 == 0 {
-		entry = probCost(lastProba, 1)
+		entry = int(c0.notEob)
 	}
 
-	for m := range trellisDeltas {
-		state[cur][m] = trellisState{score: int64(entry) * int64(lambda), ctx: ctx0}
-	}
+	state[cur][0] = trellisState{score: int64(entry) * int64(lambda), ctx: ctx0}
+	state[cur][1].score = trellisDead
 
 	for n := first; n <= last; n++ {
 		j := zigzag[n]
@@ -101,14 +100,15 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 		levelMax := int32(min((scaled+1<<(qfix-1))>>qfix, maxLevel))
 
 		cur, prev = prev, cur
+		bandN := bands[n]
 
 		for m := range trellisDeltas {
-			level := level0 - trellisMinDelta + int32(m)
+			level := level0 + int32(m)
 
 			ctx := min(int(level), 2)
 			state[cur][m].ctx = ctx
 
-			if level < 0 || level > levelMax {
+			if level > levelMax {
 				state[cur][m].score = trellisDead
 
 				continue
@@ -119,20 +119,24 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 
 			score := trellisDead
 			from := 0
-
-			for p := range trellisDeltas {
-				if state[prev][p].score >= trellisDead {
+			for p, st := range state[prev] {
+				if st.score >= trellisDead {
 					continue
 				}
-
-				pctx := state[prev][p].ctx
-				cost := levelCost(&bands[n][pctx], pctx, int(level))
-
-				if s := state[prev][p].score + int64(cost)*int64(lambda); s < score {
+				cc := &bandN[st.ctx]
+				var cost int
+				if level < int32(len(cc.small)) {
+					cost = int(cc.small[level])
+				} else {
+					cost = int(cc.lvl[levelCat[level]]) + int(levelTailCost[level])
+					if st.ctx != 0 {
+						cost += int(cc.notEob)
+					}
+				}
+				if s := st.score + int64(cost)*int64(lambda); s < score {
 					score, from = s, p
 				}
 			}
-
 			score += trellisDistMul * delta
 
 			nodes[n][m] = trellisNode{prev: int8(from), sign: sign, level: level}
@@ -144,12 +148,12 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 
 			end := int64(0)
 			if n < 15 {
-				end = int64(probCost(bands[n+1][ctx][0], 0)) * int64(lambda)
+				end = int64(bands[n+1][ctx].eob) * int64(lambda)
 			}
 
 			if s := score + end; s < bestScore {
 				bestScore = s
-				bestLast, bestLevel, bestPrev = n, m, from
+				bestLast, bestLevel = n, m
 			}
 		}
 	}
@@ -160,8 +164,6 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 	if bestLast < 0 {
 		return 0
 	}
-
-	nodes[bestLast][bestLevel].prev = int8(bestPrev)
 
 	node := bestLevel
 

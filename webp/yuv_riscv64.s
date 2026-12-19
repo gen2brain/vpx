@@ -142,3 +142,37 @@ loop:
 	BNE X24, X0, loop
 
 	RET
+
+// func argbRowToYAsm(src *uint32, y *byte, n int)
+TEXT ·argbRowToYAsm(SB), NOSPLIT, $0-24
+	MOV src+0(FP), X10
+	MOV y+8(FP), X11
+	MOV n+16(FP), X12
+	MOV $6420, X14
+	MOV $33059, X15
+	MOV $16839, X16
+	MOV $1081344, X17 // (16 << 16) + (1 << 15)
+
+luma:
+	// The little-endian ARGB words are stored as B, G, R, A bytes.
+	VSETVLI   X12, E8, M1, TA, MA, X13
+	VLSEG4E8V (X10), V4
+	VSETVLI   X13, E16, M2, TA, MA, X0
+	VZEXTVF2  V4, V8
+	VZEXTVF2  V5, V10
+	VZEXTVF2  V6, V12
+	VWMULUVX  X14, V8, V16
+	VWMACCUVX V10, X15, V16
+	VWMACCUVX V12, X16, V16
+	VSETVLI   X13, E32, M4, TA, MA, X0
+	VADDVX    X17, V16, V16
+	VSETVLI   X13, E16, M2, TA, MA, X0
+	VNSRLWI   $16, V16, V8
+	VSETVLI   X13, E8, M1, TA, MA, X0
+	VNSRLWI   $0, V8, V4
+	VSE8V     V4, (X11)
+	SH2ADD    X10, X13, X10
+	ADD       X13, X11
+	SUB       X13, X12
+	BNEZ      X12, luma
+	RET

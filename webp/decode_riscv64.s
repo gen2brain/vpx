@@ -35,3 +35,23 @@ loop:
 
 done:
 	RET
+
+// func nrgbaToARGBAsm(dst *uint32, src *byte, n int)
+TEXT ·nrgbaToARGBAsm(SB), NOSPLIT, $0-24
+	MOV dst+0(FP), X10
+	MOV src+8(FP), X11
+	MOV n+16(FP), X12
+
+	// Byte segments also handle unaligned NRGBA subimages.
+pixels:
+	VSETVLI   X12, E8, M1, TA, MA, X13
+	VLSEG4E8V (X11), V4
+	VMVVV     V4, V1
+	VMVVV     V6, V4
+	VMVVV     V1, V6
+	VSSEG4E8V V4, (X10)
+	SH2ADD    X10, X13, X10
+	SH2ADD    X11, X13, X11
+	SUB       X13, X12
+	BNEZ      X12, pixels
+	RET

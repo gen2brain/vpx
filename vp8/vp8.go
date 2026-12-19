@@ -34,9 +34,13 @@ the one encoded before it, and fails with [ErrInvalid] before any key frame or
 at a changed size. The caller drives the group structure; the encoder never
 inserts a key frame on its own.
 
-[EncodeOptions.Method] trades speed for size. Subblock intra prediction comes in
-at 3, and rate-distortion refinement of the whole-macroblock modes, the chroma
-mode and trellis quantization at 5. [EncodeOptions.Quality] and Method map onto
+[EncodeOptions.Method] trades speed for size. Method 2 tries DC and true motion
+for 4×4 blocks. Method 3 tries all ten directions. Method 4 refines chroma modes
+using rate and distortion. Method 5 also refines 16×16 modes and applies trellis
+quantization to the winning predictions. Method 6 uses trellis quantization
+during mode search.
+
+[EncodeOptions.Quality] and Method map onto
 different quantizers in every encoder, so comparing sizes at a matched setting
 compares different operating points.
 

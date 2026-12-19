@@ -27,11 +27,7 @@ func (e *Encoder) putInterHeader() {
 
 	w.putBits(0, 2)
 
-	w.putBits(uint32(e.baseQ), 7)
-
-	for range 5 {
-		w.putFlag(false)
-	}
+	e.putQuantHeader()
 
 	w.putFlag(true)
 	w.putFlag(true)

@@ -16,6 +16,16 @@ var scan = [16]int{
 	0 + 12*bps, 4 + 12*bps, 8 + 12*bps, 12 + 12*bps,
 }
 
+// mbPixels holds the reconstruction state used by the decoder and by
+// each encoder row. Only the top samples and output planes span rows.
+type mbPixels struct {
+	mbW, mbH   int
+	mb         mbData
+	yuv        [yuvSize]uint8
+	topSamples []topSample
+	pic        Picture
+}
+
 func (d *Decoder) alloc() {
 	d.allocFrames()
 	d.allocRows()
@@ -81,7 +91,7 @@ func (d *Decoder) initScanline() {
 	d.intraL = [4]uint8{}
 }
 
-func (d *Decoder) initRowContext(mbY int) {
+func (d *mbPixels) initRowContext(mbY int) {
 	b := d.yuv[:]
 
 	for j := range 16 {
@@ -106,7 +116,7 @@ func (d *Decoder) initRowContext(mbY int) {
 	fill(b, vOff-bps-1, 8+1, 127)
 }
 
-func (d *Decoder) rotateLeft() {
+func (d *mbPixels) rotateLeft() {
 	b := &d.yuv
 
 	for j := -1; j < 16; j++ {
@@ -148,7 +158,7 @@ func doUVTransform(bits uint32, in []int16, b []byte, off int) {
 	transformDCUV(in, b, off)
 }
 
-func (d *Decoder) loadNeighbors(mbX, mbY int) {
+func (d *mbPixels) loadNeighbors(mbX, mbY int) {
 	if mbX > 0 {
 		d.rotateLeft()
 	}
@@ -175,32 +185,33 @@ func (d *Decoder) reconstruct(m *mbData, mbX, mbY int) {
 }
 
 func (d *Decoder) reconstructMB(m *mbData, mbX, mbY int) {
-	b := d.yuv[:]
-
-	top := &d.topSamples[mbX]
-
-	bits := m.nonZeroY
-
 	if m.inter() {
 		d.predictInter(m, mbX, mbY)
+	}
+	d.finishPixels(m, mbX, mbY, false)
+}
 
-		if bits != 0 {
+// An encoder's winning Intra4 prediction already includes its residuals.
+func (d *mbPixels) finishPixels(m *mbData, mbX, mbY int, intra4Ready bool) {
+	b := d.yuv[:]
+	top := &d.topSamples[mbX]
+	bits := m.nonZeroY
+
+	if m.isI4x4 && !m.inter() {
+		if !intra4Ready {
+			d.fillTopRight(mbX, mbY)
+
 			for n := range 16 {
-				doTransform(bits, m.coeffs[n*16:n*16+16], b, yOff+scan[n])
+				off := yOff + scan[n]
+				predLuma4[m.imodes[n]](b, off)
+				doTransform(bits, m.coeffs[n*16:n*16+16], b, off)
 				bits <<= 2
 			}
 		}
-	} else if m.isI4x4 {
-		d.fillTopRight(mbX, mbY)
-
-		for n := range 16 {
-			off := yOff + scan[n]
-			predLuma4[m.imodes[n]](b, off)
-			doTransform(bits, m.coeffs[n*16:n*16+16], b, off)
-			bits <<= 2
-		}
 	} else {
-		predLuma16[checkMode(mbX, mbY, int(m.imodes[0]))](b, yOff)
+		if !m.inter() {
+			predLuma16[checkMode(mbX, mbY, int(m.imodes[0]))](b, yOff)
+		}
 
 		if bits != 0 {
 			for n := range 16 {
@@ -225,10 +236,12 @@ func (d *Decoder) reconstructMB(m *mbData, mbX, mbY int) {
 		copy(top.v[:], b[vOff+7*bps:vOff+7*bps+8])
 	}
 
-	d.emit(mbX, mbY)
+	if d.pic.Y != nil {
+		d.emit(mbX, mbY)
+	}
 }
 
-func (d *Decoder) fillTopRight(mbX, mbY int) {
+func (d *mbPixels) fillTopRight(mbX, mbY int) {
 	b := d.yuv[:]
 	off := yOff - bps + 16
 
@@ -245,7 +258,7 @@ func (d *Decoder) fillTopRight(mbX, mbY int) {
 	}
 }
 
-func (d *Decoder) emit(mbX, mbY int) {
+func (d *mbPixels) emit(mbX, mbY int) {
 	b := &d.yuv
 
 	ys := d.pic.YStride
