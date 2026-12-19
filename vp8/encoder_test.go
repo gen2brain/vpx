@@ -379,3 +379,62 @@ func TestEncodeInterNeedsKeyFrame(t *testing.T) {
 		t.Fatalf("inter frame at a new size: %v, want ErrInvalid", err)
 	}
 }
+
+func TestModeSearchLumaContext(t *testing.T) {
+	// Compare the independent mode search and token writer contexts across
+	// mixed block types, including skipped macroblocks and row boundaries.
+	var e Encoder
+	e.mbW = 5
+	e.mbH = 6
+	e.rec.mbCtx = make([]mbCtx, e.mbW+1)
+	e.alloc()
+	rng := rand.New(rand.NewPCG(13, 37))
+
+	for y := range e.mbH {
+		e.rec.initScanline()
+		e.ctx[0] = mbCtx{}
+		for x := range e.mbW {
+			e.loadLumaContext(x)
+			top, left := e.ctx[x+1], e.ctx[0]
+			if e.dcNZ != int(top.nzDC+left.nzDC) {
+				t.Fatalf("block %d,%d: Y2 context mismatch", x, y)
+			}
+			for i := range 4 {
+				if e.topNZ[i] != int(top.nz>>i&1) || e.leftNZ[i] != int(left.nz>>i&1) {
+					t.Fatalf("block %d,%d: edge %d context mismatch", x, y, i)
+				}
+			}
+
+			var lv mbLevels
+			m := mbInfo{i4x4: (x+y)%2 == 0, skip: (x+2*y)%3 == 0}
+			if !m.skip {
+				first := b2i(!m.i4x4)
+				for n := range 16 {
+					lv.nz[n] = first + rng.IntN(2)
+					if lv.nz[n] > first {
+						lv.levels[n][first] = 1
+					}
+				}
+				if !m.i4x4 {
+					lv.nz[y2Block] = 1
+					lv.levels[y2Block][0] = 1
+				}
+			}
+			e.saveLumaContext(x, &lv, m.i4x4)
+			e.writeMB(x, &lv, m)
+		}
+	}
+}
+
+func TestSkipProbabilityWithoutSkippedBlocks(t *testing.T) {
+	e := Encoder{info: make([]mbInfo, 8)}
+	e.skipProbability()
+	if e.useSkip {
+		t.Fatal("signalling skips on a frame without skipped macroblocks")
+	}
+	e.info[0].skip = true
+	e.skipProbability()
+	if !e.useSkip {
+		t.Fatal("skipped macroblock needs a skip flag")
+	}
+}

@@ -162,11 +162,12 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 	levels := &e.i4Levels
 	coeffs := &e.i4Coeffs
 
-	score := 0
+	// fixedCostsI16 includes its type bit. Charge Intra4 its own bit once.
+	score := e.lambdaMode * probCost(145, 0)
 	header := 0
 	bits := uint32(0)
 
-	var tnz, lnz [4]int
+	tnz, lnz := e.topNZ, e.leftNZ
 
 	for n := range 16 {
 		off := yOff + scan[n]
@@ -175,6 +176,8 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 		probs := &bModeCost[top[x]][left[y]]
 
 		bestScore, bestMode, bestNz := math.MaxInt, 0, 0
+		bestRate := 0
+		ctx := tnz[x] + lnz[y]
 
 		for mode := range numBModes {
 			predLuma4[mode](b, off)
@@ -186,16 +189,19 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 				transformOne(coeffs[:], b, off)
 			}
 
-			s := 256*sse(e.sc[:], b, off, 4) + e.lambdaMode*int(probs[mode])
+			rate := int(probs[mode])
+			s := 256*sse(e.sc[:], b, off, 4) + e.lambdaI4*rate
 
 			if s >= bestScore {
 				continue
 			}
 
-			s += e.lambdaMode * coeffCost(&e.proba.bandsPtr[3], 0, 0, levels[:], nz)
+			residual := coeffCost(&e.proba.bandsPtr[3], ctx, 0, levels[:], nz)
+			s += e.lambdaI4 * residual
 
 			if s < bestScore {
 				bestScore, bestMode, bestNz = s, mode, nz
+				bestRate = rate + residual
 
 				copy(m.coeffs[16*n:16*n+16], coeffs[:])
 				copy(lv.levels[n][:], levels[:])
@@ -207,7 +213,7 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 		if e.trellis {
 			fTransform(e.sc[:], b, off, off, coeffs[:])
 
-			bestNz = e.trellisQuantize(coeffs[:], levels[:], &e.y1, 3, tnz[x]+lnz[y], 0, e.lambdaTrellisI4)
+			bestNz = e.trellisQuantize(coeffs[:], levels[:], &e.y1, 3, ctx, 0, e.lambdaTrellisI4)
 
 			copy(m.coeffs[16*n:16*n+16], coeffs[:])
 			copy(lv.levels[n][:], levels[:])
@@ -228,7 +234,9 @@ func (e *Encoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int) (
 		left[y] = uint8(bestMode)
 
 		header += int(probs[bestMode])
-		score += bestScore
+		// Compare the winning prediction against Intra16 at the same
+		// rate weight, without recomputing its distortion.
+		score += bestScore - (e.lambdaI4-e.lambdaMode)*bestRate
 
 		if header > e.i4HeaderBits || score >= limit {
 			return 0, 0, false

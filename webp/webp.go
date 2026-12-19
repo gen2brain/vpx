@@ -10,6 +10,10 @@ composited and comes back as *[image.RGBA]. The package registers itself with
 effects. [DecodeAll] returns every frame of an animation with its delay, and
 [DecodeConfig] reports the dimensions without decoding pixels.
 
+Lossy [Decode] returns studio-range WebP samples. Use [Options.ToRGBA] for
+display or RGB comparisons. The standard [image.NYCbCrA.At] conversion
+assumes full range and does not apply WebP chroma upsampling.
+
 Returning *[image.NRGBA] for a lossless still is the one deliberate divergence
 from the package this replaces, which converts everything to *[image.NYCbCrA].
 That conversion loses data; [Options.ToYCbCr] asks for it when parity matters.
@@ -57,9 +61,13 @@ parser; [RawExif] starts at the TIFF header, past the prefix some writers add.
 [EncodeOptions.Lossless], which is exact. [EncodeAll] writes an animation from a
 [WEBP]. Alpha is carried in both modes, losslessly in both.
 
+For lossy encoding, *[image.YCbCr] input (including JPEG) uses full range.
+Aligned 4:2:0 *[image.NYCbCrA] input is treated as native WebP planes,
+allowing direct re-encoding of a lossy [Decode] result.
+
 [EncodeOptions.Method] trades speed for size in the range [0,6]. On the lossy side
-subblock intra prediction comes in at 3, and rate-distortion refinement of the
-whole-macroblock modes, the chroma mode and trellis quantization at 5. On the
+subblock intra prediction comes in at 3, chroma rate-distortion refinement
+at 4, and whole-macroblock refinement and trellis quantization at 5. On the
 lossless side 0 is a single fast pass and the cross-color transform comes in
 at 6. [EncodeOptions.Exact] preserves the RGB of fully transparent pixels, which an
 encoder is otherwise free to rewrite.

@@ -44,15 +44,12 @@ type Encoder struct {
 	proba proba
 	src   *Picture
 
-	mbW, mbH int
-	baseQ    int
+	mbW, mbH             int
+	baseQ                int
+	uvDCBoost, uvACBoost int
 
-	y1, y2, uv qmatrix
-	lambdaMode int
-	lambdaUV   int
-
-	lambdaTrellisI4  int
-	lambdaTrellisI16 int
+	*segmentQuant
+	quants [numSegments]segmentQuant
 
 	i4HeaderBits int
 	p0Limit      int
@@ -63,6 +60,11 @@ type Encoder struct {
 
 	info []mbInfo
 	ctx  []mbCtx
+
+	// Mode search runs ahead of the token writer in the threaded encoder.
+	// Keep its luma coefficient contexts separate from the writer's ctx.
+	topNZ, leftNZ [4]int
+	dcNZ          int
 
 	hdr boolEnc
 	tok boolEnc
@@ -105,42 +107,72 @@ func qualityToQuant(quality int) int {
 func (e *Encoder) setup(o EncodeOptions) {
 	e.threads = o.Threads
 	e.tryI4 = o.Method >= 3
-	e.rdUV = o.Method >= 5
+	e.rdUV = o.Method >= 4
 	e.rdI16 = o.Method >= 5
 	e.trellis = o.Method >= 5
 	e.baseQ = qualityToQuant(o.Quality)
 
-	e.y1.q[0] = uint32(dcTable[e.baseQ])
-	e.y1.q[1] = uint32(acTable[e.baseQ])
-	e.y2.q[0] = uint32(dcTable[e.baseQ]) * 2
-	e.y2.q[1] = max(uint32(int(acTable[e.baseQ])*101581>>16), 8)
-	e.uv.q[0] = uint32(dcTable[clampQ(e.baseQ, 117)])
-	e.uv.q[1] = uint32(acTable[e.baseQ])
+	// Preserve color in smooth areas and at edges. VP8 signals one pair
+	// of chroma deltas for the entire frame, applied after segmentation.
+	e.uvDCBoost = min(6, (e.baseQ+3)/4)
+	e.uvACBoost = min(5, (e.baseQ+3)/4)
 
-	qi4 := e.y1.expand(0)
-	quv := e.uv.expand(2)
-	qi16 := e.y2.expand(1)
-
-	e.lambdaMode = qi4 * qi4 >> 7
-	e.lambdaUV = 3 * quv * quv >> 6
-
-	e.lambdaTrellisI4 = max(7*qi4*qi4>>4, 1)
-	e.lambdaTrellisI16 = max(qi16*qi16>>3, 1)
+	e.filterLevel = filterForQuant(e.baseQ)
 
 	e.i4HeaderBits = maxI4HeaderBits
 
 	if e.p0Limit == 0 {
 		e.p0Limit = maxPartition0
 	}
+}
 
-	qstep := int(acTable[e.baseQ]) >> 2
-	level := int(levelsFromDelta[0][min(qstep, len(levelsFromDelta[0])-1)]) * 300 / 256
+type segmentQuant struct {
+	y1, y2, uv qmatrix
+	lambdaI4   int
+	lambdaMode int
+	lambdaUV   int
 
-	e.filterLevel = min(level, 63)
-	if e.filterLevel < 2 {
-		e.filterLevel = 0
+	lambdaTrellisI4  int
+	lambdaTrellisI16 int
+}
+
+func (e *segmentQuant) init(q, dcBoost, acBoost int) {
+	e.y1.q[0] = uint32(dcTable[q])
+	e.y1.q[1] = uint32(acTable[q])
+	e.y2.q[0] = uint32(dcTable[q]) * 2
+	e.y2.q[1] = max(uint32(int(acTable[q])*101581>>16), 8)
+	e.uv.q[0] = uint32(dcTable[clampQ(q-dcBoost, 117)])
+	e.uv.q[1] = uint32(acTable[clampQ(q-acBoost, 127)])
+
+	qi4 := e.y1.expand(0)
+	quv := e.uv.expand(2)
+	qi16 := e.y2.expand(1)
+
+	// As in libwebp, penalize expensive directions more heavily during
+	// subblock search. Taper the 3x multiplier at fine quantization.
+	e.lambdaMode = max(1, qi4*qi4>>7)
+	e.lambdaI4 = max(e.lambdaMode, qi4*qi4*min(48, qi4+12)>>11)
+	e.lambdaUV = 3 * quv * quv >> 6
+	if dcBoost > 0 {
+		// Round UV DC to the nearest level to preserve small color offsets.
+		e.uv.bias[0] = 1 << (qfix - 1)
+		e.uv.zthresh[0] = (e.uv.bias[0] - 1) / e.uv.iq[0]
+		e.lambdaUV = max(1, quv*quv>>6)
 	}
 
+	e.lambdaTrellisI4 = max(7*qi4*qi4>>4, 1)
+	e.lambdaTrellisI16 = max(qi16*qi16>>3, 1)
+}
+
+func filterForQuant(q int) int {
+	qstep := int(acTable[q]) >> 2
+	level := int(levelsFromDelta[0][min(qstep, len(levelsFromDelta[0])-1)]) * 300 / 256
+
+	if level < 2 {
+		return 0
+	}
+
+	return min(level, 63)
 }
 
 func (e *Encoder) allocFrame() {
@@ -148,12 +180,15 @@ func (e *Encoder) allocFrame() {
 	e.rec.mbW, e.rec.mbH = e.mbW, e.mbH
 
 	e.rec.sixtap = true
-	e.rec.seg = segmentHeader{}
+	e.rec.fullPixel = -1
+	e.rec.alloc()
+	e.setupSegments()
+	if !e.rec.seg.enabled {
+		e.useBaseQuant()
+	}
 	e.rec.filter = filterHeader{level: e.filterLevel}
 
 	e.rec.precomputeFilterStrengths()
-
-	e.rec.alloc()
 
 	e.rec.newIdx = e.rec.freeBuffer()
 	e.rec.refCnt[e.rec.newIdx] = 1
@@ -184,6 +219,7 @@ func (e *Encoder) alloc() {
 	clear(e.topB)
 
 	clear(e.ctx)
+	clear(e.rec.mbCtx)
 }
 
 func loadPlane(dst []byte, off int, src []byte, stride, x0, y0, size, w, h int) {
@@ -351,7 +387,7 @@ func (e *Encoder) transformLuma(m *mbData, lv *mbLevels, trellis bool) uint32 {
 
 	bits := uint32(0)
 
-	var tnz, lnz [4]int
+	tnz, lnz := e.topNZ, e.leftNZ
 
 	for n := range 16 {
 		blk := m.coeffs[16*n : 16*n+16]
@@ -404,6 +440,31 @@ func (e *Encoder) codeMB(mbX, mbY int, lv *mbLevels) {
 	e.writeMB(mbX, lv, e.info[mbY*e.mbW+mbX])
 }
 
+func (e *Encoder) loadLumaContext(mbX int) {
+	top, left := e.rec.mbCtx[1+mbX], e.rec.mbCtx[0]
+	for i := range 4 {
+		e.topNZ[i] = int(top.nz >> i & 1)
+		e.leftNZ[i] = int(left.nz >> i & 1)
+	}
+	e.dcNZ = int(top.nzDC + left.nzDC)
+}
+
+// Only the chosen mode contributes to the next block's context. Intra4
+// codes DC with AC, leaving the separate Y2 context untouched.
+func (e *Encoder) saveLumaContext(mbX int, lv *mbLevels, i4 bool) {
+	top, left := &e.rec.mbCtx[1+mbX], &e.rec.mbCtx[0]
+	first := b2i(!i4)
+	top.nz, left.nz = 0, 0
+	for i := range 4 {
+		top.nz |= uint8(b2i(lv.nz[12+i] > first)) << i
+		left.nz |= uint8(b2i(lv.nz[4*i+3] > first)) << i
+	}
+	if !i4 {
+		top.nzDC = uint8(b2i(lv.nz[y2Block] > 0))
+		left.nzDC = top.nzDC
+	}
+}
+
 func (e *Encoder) analyzeMB(mbX, mbY int, lv *mbLevels) {
 	m := &e.rec.mb
 
@@ -411,18 +472,21 @@ func (e *Encoder) analyzeMB(mbX, mbY int, lv *mbLevels) {
 
 	m.isI4x4 = false
 	m.segment = 0
+	if e.rec.seg.enabled {
+		m.segment = e.rec.segmap[mbY*e.mbW+mbX]
+		e.segmentQuant = &e.quants[m.segment]
+	}
 	m.refFrame = refIntra
 	m.mode = 0
 	m.needClamp = false
 
+	e.loadLumaContext(mbX)
 	intra := e.lumaI16(mbX, mbY, m, lv)
 
 	if e.tryI4 {
 		e.saved.store(m, lv)
 
-		limit := intra + e.lambdaMode*(probCost(145, 1)-probCost(145, 0))
-
-		if i4, bits, ok := e.pickIntra4(mbX, mbY, m, lv, limit); ok && i4 < limit {
+		if i4, bits, ok := e.pickIntra4(mbX, mbY, m, lv, intra); ok {
 			m.isI4x4 = true
 			m.nonZeroY = bits
 			lv.nz[y2Block] = 0
@@ -482,6 +546,8 @@ func (e *Encoder) tryInter(mbX, mbY int, m *mbData, lv *mbLevels, intra int) boo
 }
 
 func (e *Encoder) finishMB(mbX, mbY int, m *mbData, lv *mbLevels) {
+	e.saveLumaContext(mbX, lv, m.isI4x4)
+
 	skip := m.nonZeroY|m.nonZeroUV == 0 && lv.nz[y2Block] == 0
 
 	m.skip = skip
@@ -587,10 +653,14 @@ func (e *Encoder) lumaScore(m *mbData, lv *mbLevels, rate int) int {
 		bits <<= 2
 	}
 
-	rate += coeffCost(&e.proba.bandsPtr[1], 0, 0, lv.levels[y2Block][:], lv.nz[y2Block])
+	rate += coeffCost(&e.proba.bandsPtr[1], e.dcNZ, 0, lv.levels[y2Block][:], lv.nz[y2Block])
 
+	tnz, lnz := e.topNZ, e.leftNZ
 	for n := range 16 {
-		rate += coeffCost(&e.proba.bandsPtr[0], 0, 1, lv.levels[n][:], lv.nz[n])
+		x, y := n&3, n>>2
+		rate += coeffCost(&e.proba.bandsPtr[0], tnz[x]+lnz[y], 1, lv.levels[n][:], lv.nz[n])
+		tnz[x] = b2i(lv.nz[n] > 1)
+		lnz[y] = tnz[x]
 	}
 
 	return 256*sse(e.sc[:], b, yOff, 16) + e.lambdaMode*rate
@@ -720,6 +790,13 @@ func (e *Encoder) putModes() {
 			e.leftB = [4]uint8{}
 		}
 
+		if e.rec.seg.enabled {
+			id := int(e.rec.segmap[i])
+			p := e.proba.segments
+			w.putBit(id>>1, p[0])
+			w.putBit(id&1, p[1+(id>>1)])
+		}
+
 		if e.useSkip {
 			w.putBool(m.skip, e.skipProb)
 		}
@@ -780,12 +857,26 @@ func (e *Encoder) putModes() {
 	}
 }
 
+func (e *Encoder) putQuantHeader() {
+	w := &e.hdr
+	w.putBits(uint32(e.baseQ), 7)
+
+	w.putBits(0, 3) // No Y1 DC, Y2 DC or Y2 AC adjustment.
+	for _, boost := range [2]int{e.uvDCBoost, e.uvACBoost} {
+		w.putFlag(boost != 0)
+		if boost != 0 {
+			w.putBits(uint32(boost), 4)
+			w.putFlag(true) // Negative delta.
+		}
+	}
+}
+
 func (e *Encoder) putHeader() {
 	w := &e.hdr
 
 	w.putBits(0, 2)
 
-	w.putFlag(false)
+	e.putSegments()
 
 	w.putFlag(false)
 	w.putBits(uint32(e.filterLevel), 6)
@@ -794,11 +885,7 @@ func (e *Encoder) putHeader() {
 
 	w.putBits(0, 2)
 
-	w.putBits(uint32(e.baseQ), 7)
-
-	for range 5 {
-		w.putFlag(false)
-	}
+	e.putQuantHeader()
 
 	w.putFlag(true)
 
@@ -845,7 +932,7 @@ func (e *Encoder) skipProbability() {
 
 	total := len(e.info)
 
-	e.useSkip = true
+	e.useSkip = skips != 0
 	e.skipProb = uint8((total - skips) * 255 / total)
 }
 
@@ -931,6 +1018,13 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 		}
 
 		if !e.tryI4 {
+			// A large map alone can push partition zero over its limit.
+			if e.rec.seg.enabled {
+				e.useBaseQuant()
+				e.rec.precomputeFilterStrengths()
+				continue
+			}
+
 			return nil, ErrUnsupported
 		}
 

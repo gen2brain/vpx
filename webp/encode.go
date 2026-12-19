@@ -114,7 +114,7 @@ type encoder struct {
 	lossy    vp8.Encoder
 	argb     []uint32
 	alpha    []uint32
-	yuv      *image.NYCbCrA
+	yuv      *image.YCbCr
 
 	pic    vp8.Picture
 	chunks [2]chunkOut
@@ -149,12 +149,10 @@ func putEncoder(e *encoder) {
 	encoderPool.Put(e)
 }
 
-func (e *encoder) picture(px []uint32, width, height int) *vp8.Picture {
+func (e *encoder) picture(width, height int) *vp8.Picture {
 	if e.yuv == nil || e.yuv.Rect.Dx() != width || e.yuv.Rect.Dy() != height {
-		e.yuv = image.NewNYCbCrA(image.Rect(0, 0, width, height), image.YCbCrSubsampleRatio420)
+		e.yuv = image.NewYCbCr(image.Rect(0, 0, width, height), image.YCbCrSubsampleRatio420)
 	}
-
-	argbToYUVA(px, width, height, e.yuv)
 
 	e.pic = vp8.Picture{
 		Y: e.yuv.Y, U: e.yuv.Cb, V: e.yuv.Cr,
@@ -191,6 +189,12 @@ func (e *encoder) yuvPlanes(m image.Image) (*vp8.Picture, []byte, int) {
 
 	if src.SubsampleRatio != image.YCbCrSubsampleRatio420 {
 		return nil, nil, 0
+	}
+
+	if alpha == nil {
+		pic := e.picture(b.Dx(), b.Dy())
+		jpegToYUV(src, e.yuv)
+		return pic, nil, 0
 	}
 
 	ci := src.COffset(b.Min.X, b.Min.Y)
@@ -267,7 +271,8 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 	switch {
 	case pic == nil:
 		px := e.toARGB(m)
-		pic = e.picture(px, width, height)
+		pic = e.picture(width, height)
+		downsampleARGB(px, e.yuv)
 		transparent = e.alphaFromARGB(px)
 	case alpha != nil:
 		transparent = e.alphaFromPlane(alpha, stride, width, height)

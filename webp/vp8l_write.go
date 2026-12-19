@@ -463,8 +463,24 @@ func (e *losslessEncoder) encodeAlpha(argb []uint32, width, height int, o Encode
 	w.init(e.out)
 
 	w.write(alphaLossless, 8)
-
+	mark := w.mark()
 	e.encodeStream(&w, argb, width, height, o)
+
+	// Alpha always fits a palette, but above 16 levels the indices no
+	// longer pack multiple pixels per byte. Try spatial prediction too.
+	if o.Method >= 4 && e.palettized && len(e.palette) > 16 {
+		palette := w.snapshot(mark, e.snap)
+		e.snap = palette.buf
+		w.restore(mark)
+		e.palettized = false
+		e.encodePredictor(&w, argb, width, height, o)
+		w.write(0, 1)
+		e.encodeImage(&w, argb, width, o.Quality, false, true)
+		if w.count(mark) >= palette.count(mark) {
+			w.restore(mark)
+			w.splice(mark, palette)
+		}
+	}
 
 	e.out = w.flush()
 
@@ -504,19 +520,10 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 
 		subtractGreenForward(argb)
 
-		bits := transformBits(o.Method)
-		tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
-
-		putTransform(w, predictorTransform)
-		w.write(uint32(bits-2), 3)
-
-		e.modes = grow(e.modes, tw*th)
-		e.rows = grow(e.rows, 2*(width+1))
-
-		residualImage(argb, width, height, bits, lowEffort, o.Exact, e.modes, e.rows)
-		e.encodeImage(w, e.modes, tw, o.Quality, lowEffort, false)
+		bits := e.encodePredictor(w, argb, width, height, o)
 
 		if o.Method >= 6 && !redBlueAlwaysZero(argb) {
+			tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
 			e.crossColorPass(w, argb, width, height, bits, tw, th, xsize, o)
 
 			return
@@ -526,6 +533,23 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 	w.write(0, 1)
 
 	e.encodeImage(w, argb, xsize, o.Quality, lowEffort, true)
+}
+
+func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions) int {
+	lowEffort := o.Method == 0
+	bits := transformBits(o.Method)
+	tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
+
+	putTransform(w, predictorTransform)
+	w.write(uint32(bits-2), 3)
+
+	e.modes = grow(e.modes, tw*th)
+	e.rows = grow(e.rows, 2*(width+1))
+
+	residualImage(argb, width, height, bits, lowEffort, o.Exact, e.modes, e.rows)
+	e.encodeImage(w, e.modes, tw, o.Quality, lowEffort, false)
+
+	return bits
 }
 
 func (e *losslessEncoder) crossColorPass(w *lbitWriter, argb []uint32, width, height, bits, tw, th, xsize int, o EncodeOptions) {
