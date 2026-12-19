@@ -306,6 +306,8 @@ func (e *mbEncoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int)
 
 	tnz, lnz := e.topNZ, e.leftNZ
 	costs3 := &e.frame.costs.ptr[3]
+	modes := e.frame.i4Modes
+	refine := e.frame.trellis && !e.frame.trellisAll
 
 	for n := range 16 {
 		off := yOff + scan[n]
@@ -314,11 +316,11 @@ func (e *mbEncoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int)
 		probs := &bModeCost[top[x]][left[y]]
 
 		bestScore, bestMode, bestNz := math.MaxInt, 0, 0
-		bestRate := 0
+		modeScore := 0
 		ctx := tnz[x] + lnz[y]
 		var bestRec [4]uint32
 
-		for mode := range numBModes {
+		for mode := range modes {
 			rate := int(probs[mode])
 			if e.lambdaI4*rate >= bestScore {
 				continue
@@ -327,28 +329,35 @@ func (e *mbEncoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int)
 			predLuma4[mode](b, off)
 			fTransformFast(e.sc[:], b, off, off, coeffs[:])
 
-			nz := quantizeBlockFast(coeffs[:], levels[:], &e.y1, 0)
+			var nz int
+			if e.frame.trellisAll {
+				nz = trellisQuantizeCosts(costs3, coeffs[:], levels[:], &e.y1, ctx, 0, e.lambdaTrellisI4)
+			} else {
+				nz = quantizeBlockFast(coeffs[:], levels[:], &e.y1, 0)
+			}
 
 			if nz > 0 {
 				transformOneFast(coeffs[:], b, off)
 			}
 
-			s := 256*sseFast(e.sc[:], b, off, 4) + e.lambdaI4*rate
+			distortion := 256 * sseFast(e.sc[:], b, off, 4)
+			s := distortion + e.lambdaI4*rate
 
 			if s >= bestScore {
 				continue
 			}
 
 			residual := coeffCostFast(costs3, ctx, 0, levels[:], nz)
-			s += e.lambdaI4 * residual
+			s += e.lambdaI4Residual * residual
 
 			if s < bestScore {
 				bestScore, bestMode, bestNz = s, mode, nz
-				bestRate = rate + residual
+				// Compare against Intra16 with the same rate weight.
+				modeScore = distortion + e.lambdaMode*(rate+residual)
 
 				copy(m.coeffs[16*n:16*n+16], coeffs[:])
 				copy(lv.levels[n][:], levels[:])
-				if !e.frame.trellis {
+				if !refine {
 					bestRec[0] = binary.LittleEndian.Uint32(b[off : off+4])
 					bestRec[1] = binary.LittleEndian.Uint32(b[off+bps : off+bps+4])
 					bestRec[2] = binary.LittleEndian.Uint32(b[off+2*bps : off+2*bps+4])
@@ -357,7 +366,7 @@ func (e *mbEncoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int)
 			}
 		}
 
-		if e.frame.trellis {
+		if refine {
 			predLuma4[bestMode](b, off)
 			fTransformFast(e.sc[:], b, off, off, coeffs[:])
 
@@ -387,9 +396,7 @@ func (e *mbEncoder) pickIntra4(mbX, mbY int, m *mbData, lv *mbLevels, limit int)
 		left[y] = uint8(bestMode)
 
 		header += int(probs[bestMode])
-		// Compare the winning prediction against Intra16 at the same
-		// rate weight, without recomputing its distortion.
-		score += bestScore - (e.lambdaI4-e.lambdaMode)*bestRate
+		score += modeScore
 
 		if header > e.frame.i4HeaderBits || score >= limit {
 			return 0, 0, false

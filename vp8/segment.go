@@ -106,7 +106,7 @@ func (e *Encoder) setupSegments() {
 	ids := e.rec.segmap
 
 	// Avoid map overhead on tiny frames and preserve the quality endpoints.
-	step := min(4, (e.baseQ+3)/6, (127-e.baseQ)/2)
+	step := min(5, (e.baseQ+3)/6, (127-e.baseQ)/2)
 	if !e.keyFrame || len(ids) < 32 || step < 2 {
 		return
 	}
@@ -127,6 +127,10 @@ func (e *Encoder) setupSegments() {
 
 	centers, lookup := clusterActivity(&hist, low, high)
 
+	// When flat blocks dominate, the textured regions account for
+	// most of the residual bits. Widen the spread in proportion to the
+	// flat area, limiting the adjustment at fine quantizers.
+	step += min(step/2, hist[0]*step/len(ids))
 	quant := segmentQuantizers(e.baseQ, step, (sum+len(ids)/2)/len(ids), centers)
 	var remap [numSegments]uint8
 	for i, q := range quant {

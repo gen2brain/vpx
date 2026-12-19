@@ -234,15 +234,15 @@ func argbToYUVA(px []uint32, w, h int, img *image.NYCbCrA) {
 	}
 }
 
-// cleanupTransparent runs on encoder-owned 4:2:0 planes only. As in
-// WebPCleanupTransparentArea, use the mean visible luma at cutout edges
-// and flatten runs of fully transparent 4x4 transform blocks to a common YUV value.
+// cleanupTransparent runs on encoder-owned 4:2:0 planes only. Use the mean
+// visible luma at cutout edges. Share one color across all transparent
+// blocks so hidden RGB changes cannot introduce residuals between rows.
 func cleanupTransparent(p *image.YCbCr, alpha []uint32) {
 	width, height := p.Rect.Dx(), p.Rect.Dy()
+	var luma, u, v byte
+	haveColor := false
 	for y := 0; y < height; y += 4 {
 		h := min(4, height-y)
-		var luma, u, v byte
-		run := false
 		for x := 0; x < width; x += 4 {
 			w := min(4, width-x)
 			sum, count := 0, 0
@@ -256,29 +256,28 @@ func cleanupTransparent(p *image.YCbCr, alpha []uint32) {
 					}
 				}
 			}
-			if count == 0 && w == 4 && h == 4 {
+			if count == 0 {
 				c := y/2*p.CStride + x/2
-				if !run {
+				if !haveColor {
 					luma, u, v = p.Y[y*p.YStride+x], p.Cb[c], p.Cr[c]
-					run = true
+					haveColor = true
 				}
-				for j := range 4 {
-					row := p.Y[(y+j)*p.YStride+x:][:4]
+				for j := range h {
+					row := p.Y[(y+j)*p.YStride+x:][:w]
 					for i := range row {
 						row[i] = luma
 					}
 				}
-				for j := range 2 {
+				for j := range (h + 1) / 2 {
 					off := c + j*p.CStride
-					for i := range 2 {
+					for i := range (w + 1) / 2 {
 						p.Cb[off+i], p.Cr[off+i] = u, v
 					}
 				}
 				continue
 			}
 
-			run = false
-			if count == 0 || count == w*h {
+			if count == w*h {
 				continue
 			}
 			avg := byte(sum / count)

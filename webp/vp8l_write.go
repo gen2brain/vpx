@@ -500,9 +500,30 @@ func (e *losslessEncoder) encode(argb []uint32, width, height int, o EncodeOptio
 	return e.out
 }
 
+func (e *losslessEncoder) encodePalette(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions) {
+	lowEffort := o.Method == 0
+	palette := e.palette
+	e.palettized = true
+
+	bits := paletteBits(len(palette))
+
+	putTransform(w, colorIndexingTransform)
+	w.write(uint32(len(palette)-1), 8)
+
+	e.deltas = grow(e.deltas, len(palette))
+	e.encodeImage(w, paletteDeltas(palette, e.deltas), len(palette), o.Quality, lowEffort, false, false)
+
+	xsize := subSampleSize(width, bits)
+	e.packed = grow(e.packed, xsize*height)
+
+	e.pmap.mapToPalette(argb, e.packed, width, height, bits)
+
+	w.write(0, 1)
+	e.encodeImage(w, e.packed, xsize, o.Quality, lowEffort, true, true)
+}
+
 func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions) {
 	lowEffort := o.Method == 0
-	xsize := width
 
 	e.method = o.Method
 	e.palettized = false
@@ -510,47 +531,63 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 
 	palette, usePalette := e.pmap.build(argb, e.palette)
 	e.palette = palette
-
-	if usePalette {
-		e.palettized = true
-
-		bits := paletteBits(len(palette))
-
-		putTransform(w, colorIndexingTransform)
-		w.write(uint32(len(palette)-1), 8)
-
-		e.deltas = grow(e.deltas, len(palette))
-		e.encodeImage(w, paletteDeltas(palette, e.deltas), len(palette), o.Quality, lowEffort, false, false)
-
-		xsize = subSampleSize(width, bits)
-		e.packed = grow(e.packed, xsize*height)
-
-		e.pmap.mapToPalette(argb, e.packed, width, height, bits)
-
-		argb = e.packed
-	} else {
-		putTransform(w, subtractGreenTransform)
-
-		subtractGreenForward(argb)
-
-		bits := e.encodePredictor(w, argb, width, height, o, false)
-
-		if o.Method >= 6 && !redBlueAlwaysZero(argb) {
-			tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
-			e.crossColorPass(w, argb, width, height, bits, tw, th, xsize, o)
-
-			return
-		}
+	predict, flat := true, false
+	if o.Method >= 4 && (!usePalette || len(palette) > 16) {
+		predict, flat = e.pmap.analyzePrediction(argb, width, usePalette)
+		usePalette = usePalette && !predict
 	}
 
-	w.write(0, 1)
+	if usePalette {
+		e.encodePalette(w, argb, width, height, o)
+		return
+	}
 
-	e.encodeImage(w, argb, xsize, o.Quality, lowEffort, true, usePalette)
+	putTransform(w, subtractGreenTransform)
+
+	subtractGreenForward(argb)
+
+	greenOnly := o.Method >= 4 && redBlueAlwaysZero(argb) && !hasAlpha(argb)
+	bits := transformBits(o.Method)
+	if predict {
+		// Use finer tiles for mixed flat and detailed regions.
+		if flat {
+			bits = min(bits, 4)
+		}
+		e.encodePredictor(w, argb, width, height, bits, o, greenOnly)
+	}
+
+	if o.Method >= 6 && !greenOnly {
+		e.crossColorPass(w, argb, width, height, bits, o)
+		return
+	}
+	if o.Method >= 4 && !greenOnly {
+		e.sampledCrossColor(w, argb, width, height, o.Quality)
+	}
+	w.write(0, 1)
+	e.encodeImage(w, argb, width, o.Quality, lowEffort, true, greenOnly)
 }
 
-func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions, greenOnly bool) int {
+func (e *losslessEncoder) sampledCrossColor(w *lbitWriter, argb []uint32, width, height, quality int) {
+	code := sampledColorCode(argb)
+	if code == argbBlack {
+		return
+	}
+	const bits = maxTransformBit
+	tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
+	e.cross = grow(e.cross, tw*th)
+	for i := range e.cross {
+		e.cross[i] = code
+	}
+	for i, v := range argb {
+		argb[i] = transformColorForward(code, v)
+	}
+	putTransform(w, crossColorTransform)
+	w.write(bits-2, 3)
+	e.encodeImage(w, e.cross, tw, quality, false, false, false)
+}
+
+func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, height, bits int, o EncodeOptions, greenOnly bool) {
 	lowEffort := o.Method == 0
-	bits := transformBits(o.Method)
 	if greenOnly && o.Method >= 4 {
 		// Refine local gradients with 8x8 tiles. Bound mode search
 		// overhead on large planes by switching back to 16x16.
@@ -569,15 +606,14 @@ func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, h
 
 	residualImageMode(argb, width, height, bits, lowEffort, o.Exact, greenOnly, e.modes, e.rows)
 	e.encodeImage(w, e.modes, tw, o.Quality, lowEffort, false, true)
-
-	return bits
 }
 
-func (e *losslessEncoder) crossColorPass(w *lbitWriter, argb []uint32, width, height, bits, tw, th, xsize int, o EncodeOptions) {
+func (e *losslessEncoder) crossColorPass(w *lbitWriter, argb []uint32, width, height, bits int, o EncodeOptions) {
+	tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
 	mark := w.mark()
 
 	w.write(0, 1)
-	e.encodeImage(w, argb, xsize, o.Quality, false, true, false)
+	e.encodeImage(w, argb, width, o.Quality, false, true, false)
 
 	plain := w.snapshot(mark, e.snap)
 	e.snap = plain.buf
@@ -593,7 +629,7 @@ func (e *losslessEncoder) crossColorPass(w *lbitWriter, argb []uint32, width, he
 	e.encodeImage(w, e.cross, tw, o.Quality, false, false, false)
 
 	w.write(0, 1)
-	e.encodeImage(w, argb, xsize, o.Quality, false, true, false)
+	e.encodeImage(w, argb, width, o.Quality, false, true, false)
 
 	if w.count(mark) > plain.count(mark) {
 		w.restore(mark)

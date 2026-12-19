@@ -10,6 +10,57 @@ import (
 	"testing"
 )
 
+func TestLosslessTransformChoice(t *testing.T) {
+	const width, height = 131, 97
+	var e losslessEncoder
+	var d losslessDecoder
+	rng := rand.New(rand.NewSource(11))
+	for _, kind := range []string{"gray", "palette", "color", "noise", "gray"} {
+		px := make([]uint32, width*height)
+		for i := range px {
+			x, y := i%width, i/width
+			v := uint32((x + 3*y) & 255)
+			switch kind {
+			case "gray":
+				px[i] = argbBlack | v*0x010101
+			case "palette":
+				px[i] = argbBlack | uint32(rng.Intn(64))*0x010307
+			case "color":
+				// After green subtraction both other channels follow green.
+				v = uint32(rng.Intn(128))
+				px[i] = uint32(y)<<24 | v*0x020102
+			case "noise":
+				px[i] = argbBlack | rng.Uint32()&0x070707
+			}
+		}
+		buf := e.encode(slices.Clone(px), width, height, EncodeOptions{Quality: 75, Method: 4, Exact: true})
+		got, _, _, err := decodeVP8L(&d, buf)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if !slices.Equal(px, got) {
+			t.Fatalf("%s: lossless pixels changed", kind)
+		}
+		if (d.transforms[colorIndexingTransform] != nil) != (kind == "palette") {
+			t.Fatalf("%s: unexpected palette decision", kind)
+		}
+		switch kind {
+		case "gray":
+			if d.transforms[predictorTransform] == nil || len(buf) > 512 {
+				t.Fatalf("gray gradient used %d bytes with transforms %v", len(buf), d.order)
+			}
+		case "noise":
+			if d.transforms[predictorTransform] != nil {
+				t.Fatal("spatial prediction selected for independent samples")
+			}
+		case "color":
+			if d.transforms[crossColorTransform] == nil {
+				t.Fatal("missing cross-color transform for correlated channels")
+			}
+		}
+	}
+}
+
 func TestPaletteCacheRuns(t *testing.T) {
 	// Adjacent runs can reuse cache codes even if only green varies after
 	// palette packing. Without the cache both outputs grow past 56 KiB.
@@ -218,6 +269,34 @@ func TestChainMatchBoundaries(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Fatalf("chain differs at period %d, low effort %v", period, low)
 			}
+		}
+	}
+}
+
+func TestColorHistogramRemap(t *testing.T) {
+	// Both tiles have the same coding cost, but use different red and
+	// alpha symbols. Start with the tiles assigned to the opposite group.
+	e := losslessEncoder{
+		blocks:     make([]histogram, 2),
+		groupHist:  make([]histogram, 2),
+		groupCost:  make([]float64, 2),
+		blockGroup: []int{1, 0},
+	}
+	colors := [2]uint32{0xff001122, 0x80ee1122}
+	for i, v := range colors {
+		e.blocks[i].reset(0)
+		e.blocks[i].addRef(literalRef(v), 2)
+		e.groupHist[i].reset(0)
+		e.groupHist[i].add(&e.blocks[i])
+		e.groupCost[i] = e.groupHist[i].cost(false)
+	}
+	if n := e.remapBlocks(2, 0, false); n != 2 || e.blockGroup[0] == e.blockGroup[1] {
+		t.Fatalf("lost color groups: %v", e.blockGroup)
+	}
+	for i, v := range colors {
+		h := &e.groupHist[e.blockGroup[i]]
+		if h.red[byte(v>>16)] != 1 || h.alpha[v>>24] != 1 || h.blue[byte(v)] != 1 || h.literal[byte(v>>8)] != 1 {
+			t.Fatalf("tile %d: literal counts lost", i)
 		}
 	}
 }

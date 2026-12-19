@@ -65,13 +65,14 @@ type Encoder struct {
 	wf      *wfState
 	rowToks []tokenRow
 
-	tryI4, rdUV, rdI16, trellis bool
-	keyFrame                    bool
-	probIntra                   uint8
-	probaNew                    [numSlots]uint8
-	probaFlat                   [2048]uint8
-	intraSaved                  i16State
-	threads                     int
+	i4Modes                   int
+	rdUV, trellis, trellisAll bool
+	keyFrame                  bool
+	probIntra                 uint8
+	probaNew                  [numSlots]uint8
+	probaFlat                 [2048]uint8
+	intraSaved                i16State
+	threads                   int
 }
 
 // mbEncoder is private to one row worker. The serial encoder uses the
@@ -87,6 +88,7 @@ type mbEncoder struct {
 	// Mode search may run ahead of the token writer on inter frames.
 	leftCtx, writeLeftCtx mbCtx
 	topNZ, leftNZ         [4]int
+	topUV, leftUV         uint8
 	dcNZ                  int
 	leftB                 [4]uint8
 	i4Levels, i4Coeffs    [16]int16
@@ -108,16 +110,21 @@ func qualityToQuant(quality int) int {
 
 func (e *Encoder) setup(o EncodeOptions) {
 	e.threads = o.Threads
-	e.tryI4 = o.Method >= 3
+	e.i4Modes = 0
+	if o.Method == 2 {
+		e.i4Modes = bTMPred + 1 // DC and true motion only.
+	} else if o.Method >= 3 {
+		e.i4Modes = numBModes
+	}
 	e.rdUV = o.Method >= 4
-	e.rdI16 = o.Method >= 5
 	e.trellis = o.Method >= 5
+	e.trellisAll = o.Method >= 6
 	e.baseQ = qualityToQuant(o.Quality)
 
 	// Preserve color in smooth areas and at edges. VP8 signals one pair
 	// of chroma deltas for the entire frame, applied after segmentation.
-	e.uvDCBoost = min(6, (e.baseQ+3)/4)
-	e.uvACBoost = min(5, (e.baseQ+3)/4)
+	e.uvDCBoost = min(5, (e.baseQ+3)/4)
+	e.uvACBoost = min(4, (e.baseQ+3)/4)
 
 	e.filterLevel = filterForQuant(e.baseQ)
 
@@ -129,13 +136,15 @@ func (e *Encoder) setup(o EncodeOptions) {
 }
 
 type segmentQuant struct {
-	y1, y2, uv qmatrix
-	lambdaI4   int
-	lambdaMode int
-	lambdaUV   int
+	y1, y2, uv       qmatrix
+	lambdaI4         int
+	lambdaI4Residual int
+	lambdaMode       int
+	lambdaUV         int
 
 	lambdaTrellisI4  int
 	lambdaTrellisI16 int
+	lambdaTrellisUV  int
 }
 
 func (e *segmentQuant) init(q, dcBoost, acBoost int) {
@@ -150,10 +159,11 @@ func (e *segmentQuant) init(q, dcBoost, acBoost int) {
 	quv := e.uv.expand(2)
 	qi16 := e.y2.expand(1)
 
-	// As in libwebp, penalize expensive directions more heavily during
-	// subblock search. Taper the 3x multiplier at fine quantization.
+	// At fine quantizers keep the penalty for expensive directions
+	// but reduce the cost of preserving detail in the residual.
 	e.lambdaMode = max(1, qi4*qi4>>7)
-	e.lambdaI4 = max(e.lambdaMode, qi4*qi4*min(48, qi4+12)>>11)
+	e.lambdaI4 = max(e.lambdaMode, 3*qi4*qi4>>7)
+	e.lambdaI4Residual = max(e.lambdaMode, qi4*qi4*min(48, qi4+12)>>11)
 	e.lambdaUV = 3 * quv * quv >> 6
 	if dcBoost > 0 {
 		// Round UV DC to the nearest level to preserve small color offsets.
@@ -162,8 +172,11 @@ func (e *segmentQuant) init(q, dcBoost, acBoost int) {
 		e.lambdaUV = max(1, quv*quv>>6)
 	}
 
-	e.lambdaTrellisI4 = max(7*qi4*qi4>>4, 1)
-	e.lambdaTrellisI16 = max(qi16*qi16>>3, 1)
+	// Weight low-frequency errors more heavily in the trellis. Keep
+	// the chroma rate penalty low enough to retain small color offsets.
+	e.lambdaTrellisI4 = max(5*qi4*qi4>>3, 1)
+	e.lambdaTrellisI16 = max(3*qi16*qi16>>4, 1)
+	e.lambdaTrellisUV = quv * quv >> 1
 }
 
 func filterForQuant(q int) int {
@@ -334,16 +347,17 @@ func (e *mbEncoder) pickChromaMode(mbX, mbY int, m *mbData, lv *mbLevels) (uint8
 		predChroma8[k](b, uOff)
 		predChroma8[k](b, vOff)
 
-		return uint8(best), e.transformChroma(m, lv)
+		return uint8(best), e.transformChroma(m, lv, false)
 	}
 
+	refine := e.frame.trellis && !e.frame.trellisAll
 	for mode := range 4 {
 		k := checkMode(mbX, mbY, mode)
 
 		predChroma8[k](b, uOff)
 		predChroma8[k](b, vOff)
 
-		bits := e.transformChroma(m, lv)
+		bits := e.transformChroma(m, lv, e.frame.trellisAll)
 
 		doUVTransform(bits, m.coeffs[16*16:], b, uOff)
 		doUVTransform(bits>>8, m.coeffs[20*16:], b, vOff)
@@ -356,35 +370,26 @@ func (e *mbEncoder) pickChromaMode(mbX, mbY int, m *mbData, lv *mbLevels) (uint8
 			continue
 		}
 
-		var nz [2][2]int
-
-		for p := range 2 {
-			for i := range 4 {
-				x, y := i&1, i>>1
-
-				ctx := 0
-				if x > 0 {
-					ctx += nz[y][0]
-				}
-
-				if y > 0 {
-					ctx += nz[0][x]
-				}
-
-				n := 16 + 4*p + i
-				score += e.lambdaUV * coeffCostFast(&e.frame.costs.ptr[2], ctx, 0, lv.levels[n][:], lv.nz[n])
-
-				nz[y][x] = b2i(lv.nz[n] > 0)
-			}
+		for n := 16; n < 24; n++ {
+			ctx := e.chromaContext(lv, n)
+			score += e.lambdaUV * coeffCostFast(&e.frame.costs.ptr[2], ctx, 0, lv.levels[n][:], lv.nz[n])
 		}
 
 		if score < bestScore {
 			best, bestScore = mode, score
 
-			e.savedUV.store(m, lv, bits)
+			if !refine {
+				e.savedUV.store(m, lv, bits)
+			}
 		}
 	}
 
+	if refine {
+		k := checkMode(mbX, mbY, best)
+		predChroma8[k](b, uOff)
+		predChroma8[k](b, vOff)
+		return uint8(best), e.transformChroma(m, lv, true)
+	}
 	return uint8(best), e.savedUV.restore(m, lv)
 }
 
@@ -433,7 +438,26 @@ func (e *mbEncoder) transformLuma(m *mbData, lv *mbLevels, trellis bool) uint32 
 	return bits
 }
 
-func (e *mbEncoder) transformChroma(m *mbData, lv *mbLevels) uint32 {
+// Each chroma plane has two columns and two rows of 4x4 blocks.
+// Use the same above/left nonzero contexts as the residual writer.
+func (e *mbEncoder) chromaContext(lv *mbLevels, n int) int {
+	plane := (n - 16) / 4 * 2
+	x, y := n&1, (n>>1)&1
+	ctx := 0
+	if x != 0 {
+		ctx = b2i(lv.nz[n-1] != 0)
+	} else {
+		ctx = int(e.leftUV >> (plane + y) & 1)
+	}
+	if y != 0 {
+		ctx += b2i(lv.nz[n-2] != 0)
+	} else {
+		ctx += int(e.topUV >> (plane + x) & 1)
+	}
+	return ctx
+}
+
+func (e *mbEncoder) transformChroma(m *mbData, lv *mbLevels, trellis bool) uint32 {
 	b := e.row.yuv[:]
 	planes := [2]int{uOff, vOff}
 
@@ -449,7 +473,11 @@ func (e *mbEncoder) transformChroma(m *mbData, lv *mbLevels) uint32 {
 
 			fTransformFast(e.sc[:], b, off, off, blk)
 
-			lv.nz[n] = quantizeBlockFast(blk, lv.levels[n][:], &e.uv, 0)
+			if trellis {
+				lv.nz[n] = e.trellisQuantize(blk, lv.levels[n][:], &e.uv, 2, e.chromaContext(lv, n), 0, e.lambdaTrellisUV)
+			} else {
+				lv.nz[n] = quantizeBlockFast(blk, lv.levels[n][:], &e.uv, 0)
+			}
 			plane = nzCodeBits(plane, lv.nz[n], blk[0] != 0)
 		}
 
@@ -479,24 +507,32 @@ func (e *mbEncoder) codeMB(mbX, mbY int, lv *mbLevels, writeTokens bool) {
 	e.row.finishPixels(m, mbX, mbY, e.frame.keyFrame)
 }
 
-func (e *mbEncoder) loadLumaContext(mbX int) {
+func (e *mbEncoder) loadContext(mbX int) {
 	top, left := e.frame.rec.mbCtx[1+mbX], e.leftCtx
 	for i := range 4 {
 		e.topNZ[i] = int(top.nz >> i & 1)
 		e.leftNZ[i] = int(left.nz >> i & 1)
 	}
 	e.dcNZ = int(top.nzDC + left.nzDC)
+	e.topUV, e.leftUV = top.nz>>4, left.nz>>4
 }
 
 // Only the chosen mode contributes to the next block's context. Intra4
 // codes DC with AC, leaving the separate Y2 context untouched.
-func (e *mbEncoder) saveLumaContext(mbX int, lv *mbLevels, i4 bool) {
+func (e *mbEncoder) saveContext(mbX int, lv *mbLevels, i4 bool) {
 	top, left := &e.frame.rec.mbCtx[1+mbX], &e.leftCtx
 	first := b2i(!i4)
 	top.nz, left.nz = 0, 0
 	for i := range 4 {
 		top.nz |= uint8(b2i(lv.nz[12+i] > first)) << i
 		left.nz |= uint8(b2i(lv.nz[4*i+3] > first)) << i
+	}
+	if e.frame.rdUV {
+		for i := range 4 {
+			n := 16 + 4*(i/2)
+			top.nz |= uint8(b2i(lv.nz[n+2+i%2] != 0)) << (4 + i)
+			left.nz |= uint8(b2i(lv.nz[n+1+2*(i%2)] != 0)) << (4 + i)
+		}
 	}
 	if !i4 {
 		top.nzDC = uint8(b2i(lv.nz[y2Block] > 0))
@@ -519,10 +555,10 @@ func (e *mbEncoder) analyzeMB(mbX, mbY int, lv *mbLevels) {
 	m.mode = 0
 	m.needClamp = false
 
-	e.loadLumaContext(mbX)
+	e.loadContext(mbX)
 	intra := e.lumaI16(mbX, mbY, m, lv)
 
-	if e.frame.tryI4 {
+	if e.frame.i4Modes > 0 {
 		e.saved.store(m, lv)
 
 		if i4, bits, ok := e.pickIntra4(mbX, mbY, m, lv, intra); ok {
@@ -543,7 +579,7 @@ func (e *mbEncoder) analyzeMB(mbX, mbY int, lv *mbLevels) {
 			e.leftB[i] = m.imodes[0]
 		}
 
-		if e.frame.trellis {
+		if e.frame.trellis && !e.frame.trellisAll {
 			predLuma16[checkMode(mbX, mbY, int(m.imodes[0]))](e.row.yuv[:], yOff)
 			m.nonZeroY = e.transformLuma(m, lv, true)
 		}
@@ -567,7 +603,7 @@ func (e *Encoder) tryInter(mbX, mbY int, m *mbData, lv *mbLevels, intra int) boo
 
 	if e.pickInter(mbX, mbY, m, lv) < intra {
 		m.nonZeroY = e.transformLuma(m, lv, e.trellis)
-		m.nonZeroUV = e.transformChroma(m, lv)
+		m.nonZeroUV = e.transformChroma(m, lv, e.trellis)
 
 		return true
 	}
@@ -585,7 +621,7 @@ func (e *Encoder) tryInter(mbX, mbY int, m *mbData, lv *mbLevels, intra int) boo
 }
 
 func (e *mbEncoder) finishMB(mbX, mbY int, m *mbData, lv *mbLevels) {
-	e.saveLumaContext(mbX, lv, m.isI4x4)
+	e.saveContext(mbX, lv, m.isI4x4)
 
 	skip := m.nonZeroY|m.nonZeroUV == 0 && lv.nz[y2Block] == 0
 
@@ -651,7 +687,7 @@ func (s *i16State) restore(m *mbData, lv *mbLevels) {
 }
 
 func (e *mbEncoder) lumaI16(mbX, mbY int, m *mbData, lv *mbLevels) int {
-	if !e.frame.rdI16 {
+	if !e.frame.trellis {
 		m.imodes[0] = e.pickLumaMode(mbX, mbY)
 		m.nonZeroY = e.transformLuma(m, lv, false)
 
@@ -665,7 +701,7 @@ func (e *mbEncoder) lumaI16(mbX, mbY int, m *mbData, lv *mbLevels) int {
 		predLuma16[checkMode(mbX, mbY, mode)](b, yOff)
 
 		m.imodes[0] = uint8(mode)
-		m.nonZeroY = e.transformLuma(m, lv, false)
+		m.nonZeroY = e.transformLuma(m, lv, e.frame.trellisAll)
 
 		if s := e.lumaScore(m, lv, fixedCostsI16[mode], best); s < best {
 			best = s
@@ -1065,7 +1101,7 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key, still bool) ([
 			break
 		}
 
-		if !e.tryI4 {
+		if e.i4Modes == 0 {
 			// A large map alone can push partition zero over its limit.
 			if e.rec.seg.enabled {
 				e.useBaseQuant()
@@ -1080,7 +1116,7 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key, still bool) ([
 
 		e.i4HeaderBits = min(e.i4HeaderBits>>1, 2048*(e.p0Limit*7/8)/(e.mbW*e.mbH))
 		if e.i4HeaderBits < minI4HeaderBits {
-			e.tryI4 = false
+			e.i4Modes = 0
 		}
 	}
 

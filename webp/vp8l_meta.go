@@ -364,8 +364,8 @@ func (e *losslessEncoder) mergeGroups(n, groups int, cacheBits uint, greenOnly b
 		}
 	}
 
-	if greenOnly && !e.palettized && groups > 1 {
-		groups = e.remapAlphaBlocks(groups, cacheBits)
+	if (greenOnly || e.method >= 4) && !e.palettized && groups > 1 {
+		groups = e.remapBlocks(groups, cacheBits, greenOnly)
 	}
 
 	if greenOnly && groups > 1 {
@@ -391,12 +391,12 @@ func (e *losslessEncoder) mergeGroups(n, groups int, cacheBits uint, greenOnly b
 // Initial clustering bins tiles by their coding cost. Equally expensive
 // tiles can use different symbols, especially on gradients. Reassign each
 // tile to the tree whose cost increases least, then rebuild the histograms.
-func (e *losslessEncoder) remapAlphaBlocks(groups int, cacheBits uint) int {
+func (e *losslessEncoder) remapBlocks(groups int, cacheBits uint, greenOnly bool) int {
 	for i := range e.blocks {
 		b := &e.blocks[i]
 		best := math.Inf(1)
 		for g := range groups {
-			c := e.groupHist[g].mergedCost(b, true) - e.groupCost[g]
+			c := e.groupHist[g].mergedCost(b, greenOnly) - e.groupCost[g]
 			if c < best {
 				e.blockGroup[i], best = g, c
 			}
@@ -408,13 +408,21 @@ func (e *losslessEncoder) remapAlphaBlocks(groups int, cacheBits uint) int {
 	n := 0
 	for i, g := range e.blockGroup {
 		if remap[g] == 0 {
-			e.groupHist[n].resetGreen(cacheBits)
+			if greenOnly {
+				e.groupHist[n].resetGreen(cacheBits)
+			} else {
+				e.groupHist[n].reset(cacheBits)
+			}
 			n++
 			remap[g] = n
 		}
 		id := remap[g] - 1
 		e.blockGroup[i] = id
-		e.groupHist[id].addGreen(&e.blocks[i])
+		if greenOnly {
+			e.groupHist[id].addGreen(&e.blocks[i])
+		} else {
+			e.groupHist[id].add(&e.blocks[i])
+		}
 	}
 	e.groupHist = e.groupHist[:n]
 	return n

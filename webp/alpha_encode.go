@@ -95,7 +95,7 @@ func (e *losslessEncoder) writeAlpha(w *lbitWriter, argb []uint32, width, height
 			if o.Method == 4 {
 				o.Quality = 16
 			}
-			e.encodePredictor(w, e.packed, width, height, o, true)
+			e.encodePredictor(w, e.packed, width, height, transformBits(o.Method), o, true)
 		} else {
 			filterAlpha(e.packed, argb, width, filter)
 			// Directional residuals can repeat across distant rows.

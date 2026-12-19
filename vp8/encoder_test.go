@@ -385,12 +385,49 @@ func TestEncodeInterNeedsKeyFrame(t *testing.T) {
 	}
 }
 
-func TestModeSearchLumaContext(t *testing.T) {
+func TestModeSearchEffort(t *testing.T) {
+	src := testPicture(161, 129)
+	var e Encoder
+	var m5 []byte
+	for _, method := range []int{5, 6, 2, 1} {
+		frame, err := e.Encode(src, EncodeOptions{Method: method, Quality: 75, Threads: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch method {
+		case 5:
+			m5 = bytes.Clone(frame)
+		case 6:
+			if bytes.Equal(frame, m5) {
+				t.Fatal("full trellis search produced the same frame as final refinement")
+			}
+		case 1, 2:
+			found := false
+			for _, mb := range e.info {
+				if !mb.i4x4 {
+					continue
+				}
+				found = true
+				for _, mode := range mb.imodes {
+					if mode != bDCPred && mode != bTMPred {
+						t.Fatalf("unexpected fast Intra4 mode %d", mode)
+					}
+				}
+			}
+			if found != (method == 2) {
+				t.Fatalf("method %d: found Intra4 = %v", method, found)
+			}
+		}
+	}
+}
+
+func TestModeSearchContext(t *testing.T) {
 	// Compare the independent mode search and token writer contexts across
 	// mixed block types, including skipped macroblocks and row boundaries.
 	var e Encoder
 	e.mbW = 5
 	e.mbH = 6
+	e.rdUV = true
 	e.rec.mbCtx = make([]mbCtx, e.mbW+1)
 	e.alloc()
 	rng := rand.New(rand.NewPCG(13, 37))
@@ -400,8 +437,11 @@ func TestModeSearchLumaContext(t *testing.T) {
 		e.tokens.beginRow(&e.rowToks[y])
 		e.writeLeftCtx = mbCtx{}
 		for x := range e.mbW {
-			e.loadLumaContext(x)
+			e.loadContext(x)
 			top, left := e.ctx[x], e.writeLeftCtx
+			if e.topUV != top.nz>>4 || e.leftUV != left.nz>>4 {
+				t.Fatalf("block %d,%d: UV context mismatch", x, y)
+			}
 			if e.dcNZ != int(top.nzDC+left.nzDC) {
 				t.Fatalf("block %d,%d: Y2 context mismatch", x, y)
 			}
@@ -414,6 +454,10 @@ func TestModeSearchLumaContext(t *testing.T) {
 			var lv mbLevels
 			m := mbInfo{i4x4: (x+y)%2 == 0, skip: (x+2*y)%3 == 0}
 			if !m.skip {
+				for n := 16; n < 24; n++ {
+					lv.nz[n] = rng.IntN(2)
+					lv.levels[n][0] = int16(lv.nz[n])
+				}
 				first := b2i(!m.i4x4)
 				for n := range 16 {
 					lv.nz[n] = first + rng.IntN(2)
@@ -426,7 +470,7 @@ func TestModeSearchLumaContext(t *testing.T) {
 					lv.levels[y2Block][0] = 1
 				}
 			}
-			e.saveLumaContext(x, &lv, m.i4x4)
+			e.saveContext(x, &lv, m.i4x4)
 			e.writeMB(x, &lv, m)
 		}
 		e.tokens.endRow()

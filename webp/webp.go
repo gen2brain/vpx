@@ -65,11 +65,15 @@ For lossy encoding, *[image.YCbCr] input (including JPEG) uses full range.
 Aligned 4:2:0 *[image.NYCbCrA] input is treated as native WebP planes,
 allowing direct re-encoding of a lossy [Decode] result.
 
-[EncodeOptions.Method] trades speed for size in the range [0,6]. On the lossy side
-subblock intra prediction comes in at 3, chroma rate-distortion refinement
-at 4, and whole-macroblock refinement and trellis quantization at 5. On the
-lossless side 0 is a single fast pass and the cross-color transform comes in
-at 6. [EncodeOptions.Exact] preserves the RGB of fully transparent pixels, which an
+[EncodeOptions.Method] trades speed for size in the range [0,6]. Lossy encoding
+tries two subblock predictions at 2 and all ten at 3. It refines chroma modes
+at 4 and whole-macroblock modes at 5. Method 5 applies trellis quantization
+to the selected predictions. Method 6 uses it during mode search.
+
+Lossless encoding uses a single fast pass at 0. Methods 4 and 5 estimate the
+benefit of spatial prediction and a global cross-color transform. Method 6
+compares encoded sizes with and without a tiled cross-color transform.
+[EncodeOptions.Exact] preserves the RGB of fully transparent pixels, which an
 encoder is otherwise free to rewrite.
 
 [EncodeOptions.Quality] and Method map onto different quantizers in every encoder, so

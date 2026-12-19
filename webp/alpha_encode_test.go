@@ -61,7 +61,8 @@ func TestCleanupTransparent(t *testing.T) {
 	}
 	alpha[8], alpha[9], alpha[4*w+10] = argbBlack|1<<8, argbBlack|255<<8, argbBlack|128<<8
 	cleanupTransparent(p, alpha)
-	for j := range 4 {
+	// The partial bottom row must reuse the same color as the rows above.
+	for j := range h {
 		for i := range 8 {
 			if p.Y[j*w+i] != 1 || p.Cb[j/2*p.CStride+i/2] != 2 || p.Cr[j/2*p.CStride+i/2] != 3 {
 				t.Fatalf("flat block at (%d,%d)", i, j)
@@ -179,7 +180,7 @@ func TestAlphaRemapDropsUnusedTrees(t *testing.T) {
 		e.groupHist[i].addGreen(&e.blocks[i])
 		e.groupCost[i] = e.groupHist[i].cost(true)
 	}
-	if groups := e.remapAlphaBlocks(3, 0); groups != 1 || !slices.Equal(e.blockGroup, []int{0, 0, 0}) || e.groupHist[0].literal[0] != 3 {
+	if groups := e.remapBlocks(3, 0, true); groups != 1 || !slices.Equal(e.blockGroup, []int{0, 0, 0}) || e.groupHist[0].literal[0] != 3 {
 		t.Fatalf("groups %d, map %v", groups, e.blockGroup)
 	}
 }

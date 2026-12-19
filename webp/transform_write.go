@@ -21,14 +21,57 @@ func subPixels(a, b uint32) uint32 {
 	return alphaGreen&0xff00ff00 | redBlue&0x00ff00ff
 }
 
-func subtractGreenForward(px []uint32) {
-	for i, argb := range px {
-		green := argb >> 8 & 0xff
-		red := (argb>>16 - green) & 0xff
-		blue := (argb - green) & 0xff
+func subtractGreen(v uint32) uint32 {
+	g := v >> 8 & 255
+	return subPixels(v, g<<16|g)
+}
 
-		px[i] = argb&0xff00ff00 | red<<16 | blue
+func subtractGreenForward(px []uint32) {
+	for i, v := range px {
+		px[i] = subtractGreen(v)
 	}
+}
+
+// A palette above 16 entries no longer packs multiple pixels per byte.
+// Estimate its index cost against spatial residuals, including the effect
+// of subtracting green. For true color compare against unpredicted pixels.
+func (p *paletteMap) analyzePrediction(px []uint32, width int, palette bool) (predict, flat bool) {
+	var raw, left, above histoARGB
+	// An odd stride avoids sampling the same column in power-of-two images.
+	stride := len(px)/8192 | 1
+	runs := 0
+	for i := 0; i < len(px); i += stride {
+		// Runs can be copied cheaply by the LZ77 encoder.
+		if i%width != 0 && px[i] == px[i-1] {
+			runs++
+			continue
+		}
+		v := subtractGreen(px[i])
+		if palette {
+			raw[p.index[p.slot(px[i])]]++
+		} else {
+			raw.add(v)
+		}
+		if i%width != 0 {
+			left.add(subPixels(v, subtractGreen(px[i-1])))
+		} else {
+			left.add(v)
+		}
+		if i >= width {
+			above.add(subPixels(v, subtractGreen(px[i-width])))
+		} else {
+			above.add(v)
+		}
+	}
+	return min(left.entropy(), above.entropy()) < raw.entropy(), runs > len(px)/stride/4
+}
+
+func (h *histoARGB) entropy() float64 {
+	var bits float64
+	for c := range 4 {
+		bits += entropy(h[c*256 : (c+1)*256])
+	}
+	return bits
 }
 
 var slog2 = func() [1 << 12]float64 {
@@ -910,6 +953,34 @@ func (s *crossSearch) best() uint32 {
 	}
 
 	return argbBlack | uint32(uint8(r2b))<<16 | uint32(uint8(g2b))<<8 | uint32(uint8(g2r))
+}
+
+// For intermediate methods, search a single set of multipliers on a
+// bounded sample. A constant map is inexpensive to signal and avoids
+// repeating the LZ77 search for both versions of the image.
+func sampledColorCode(px []uint32) uint32 {
+	const samples = 4096
+	if len(px) < samples {
+		return argbBlack
+	}
+	var sample [samples]uint32
+	var before, after histoARGB
+	for i := range sample {
+		v := px[uint64(i)*uint64(len(px))/samples]
+		sample[i] = v
+		before.add(v)
+	}
+	s := crossSearch{px: sample[:], tw: samples, th: 1}
+	code := s.best()
+	if code != argbBlack {
+		for _, v := range sample {
+			after.add(transformColorForward(code, v))
+		}
+		if before.entropy()-after.entropy() > samples/8 {
+			return code
+		}
+	}
+	return argbBlack
 }
 
 func crossColorImage(px []uint32, width, height, bits int, codes []uint32) float64 {

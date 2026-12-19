@@ -1,17 +1,16 @@
 package vp8
 
 const (
-	trellisMinDelta = 0
-	trellisDeltas   = trellisMinDelta + 2
-	trellisDead     = int64(1) << 55
-	trellisDistMul  = 256
+	trellisDeltas  = 2
+	trellisDead    = int64(1) << 55
+	trellisDistMul = 256
 )
 
 var trellisWeights = [16]int64{
-	16, 16, 16, 16,
-	16, 16, 16, 16,
-	16, 16, 16, 16,
-	16, 16, 16, 16,
+	30, 27, 19, 11,
+	27, 24, 17, 10,
+	19, 17, 12, 8,
+	11, 10, 8, 6,
 }
 
 type trellisNode struct {
@@ -74,16 +73,15 @@ func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qm
 
 	c0 := &bands[first][ctx0]
 	bestScore := int64(c0.eob) * int64(lambda)
-	bestLast, bestLevel, bestPrev := -1, 0, 0
+	bestLast, bestLevel := -1, 0
 
 	entry := 0
 	if ctx0 == 0 {
 		entry = int(c0.notEob)
 	}
 
-	for m := range trellisDeltas {
-		state[cur][m] = trellisState{score: int64(entry) * int64(lambda), ctx: ctx0}
-	}
+	state[cur][0] = trellisState{score: int64(entry) * int64(lambda), ctx: ctx0}
+	state[cur][1].score = trellisDead
 
 	for n := first; n <= last; n++ {
 		j := zigzag[n]
@@ -105,12 +103,12 @@ func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qm
 		bandN := bands[n]
 
 		for m := range trellisDeltas {
-			level := level0 - trellisMinDelta + int32(m)
+			level := level0 + int32(m)
 
 			ctx := min(int(level), 2)
 			state[cur][m].ctx = ctx
 
-			if level < 0 || level > levelMax {
+			if level > levelMax {
 				state[cur][m].score = trellisDead
 
 				continue
@@ -121,37 +119,24 @@ func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qm
 
 			score := trellisDead
 			from := 0
-			var tail int
-			var cat uint8
-			if level > 1 {
-				cat = levelCat[level]
-				tail = int(levelTailCost[level])
-			}
-
-			for p := range trellisDeltas {
-				if state[prev][p].score >= trellisDead {
+			for p, st := range state[prev] {
+				if st.score >= trellisDead {
 					continue
 				}
-
-				pctx := state[prev][p].ctx
-				cc := &bandN[pctx]
-				cost := 0
-				if pctx > 0 {
-					cost = int(cc.notEob)
-				}
-				if level == 0 {
-					cost += int(cc.zero)
-				} else if level == 1 {
-					cost += int(cc.lvl[0])
+				cc := &bandN[st.ctx]
+				var cost int
+				if level < int32(len(cc.small)) {
+					cost = int(cc.small[level])
 				} else {
-					cost += int(cc.lvl[cat]) + tail
+					cost = int(cc.lvl[levelCat[level]]) + int(levelTailCost[level])
+					if st.ctx != 0 {
+						cost += int(cc.notEob)
+					}
 				}
-
-				if s := state[prev][p].score + int64(cost)*int64(lambda); s < score {
+				if s := st.score + int64(cost)*int64(lambda); s < score {
 					score, from = s, p
 				}
 			}
-
 			score += trellisDistMul * delta
 
 			nodes[n][m] = trellisNode{prev: int8(from), sign: sign, level: level}
@@ -168,7 +153,7 @@ func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qm
 
 			if s := score + end; s < bestScore {
 				bestScore = s
-				bestLast, bestLevel, bestPrev = n, m, from
+				bestLast, bestLevel = n, m
 			}
 		}
 	}
@@ -179,8 +164,6 @@ func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qm
 	if bestLast < 0 {
 		return 0
 	}
-
-	nodes[bestLast][bestLevel].prev = int8(bestPrev)
 
 	node := bestLevel
 

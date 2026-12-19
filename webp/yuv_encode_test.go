@@ -68,7 +68,11 @@ func TestAlphaPredictorChoice(t *testing.T) {
 		var w lbitWriter
 		w.init(nil)
 		w.write(alphaLossless, 8)
-		e.encodeStream(&w, pixels, width, height, o)
+		// Compare against forced palette encoding, independent of the
+		// lossless image encoder's choice of transforms.
+		e.method, e.optimal = o.Method, true
+		e.palette, _ = e.pmap.build(pixels, e.palette)
+		e.encodePalette(&w, pixels, width, height, o)
 		paletteSize := len(w.flush())
 		chunk := e.encodeAlpha(pixels, width, height, o)
 		if len(chunk) > paletteSize || (levels == 256 && len(chunk) == paletteSize) {
