@@ -60,8 +60,8 @@ DATA nrgbaToArgbShuf<>+0(SB)/8, $0x0704050603000102
 DATA nrgbaToArgbShuf<>+8(SB)/8, $0x0f0c0d0e0b08090a
 GLOBL nrgbaToArgbShuf<>(SB), RODATA|NOPTR, $16
 
-// func nrgbaToARGBNEON(dst *uint32, src *byte, n int)
-TEXT ·nrgbaToARGBNEON(SB), NOSPLIT, $0-24
+// func nrgbaToARGBAsm(dst *uint32, src *byte, n int)
+TEXT ·nrgbaToARGBAsm(SB), NOSPLIT, $0-24
 	MOVD dst+0(FP), R0
 	MOVD src+8(FP), R1
 	MOVD n+16(FP), R2

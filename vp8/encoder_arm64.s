@@ -390,8 +390,8 @@ skipdc:
 	MOVD R4, ret+32(FP)
 	RET
 
-// func replayTokensStepARM64(buf *uint16, n int, proba, shift, norm *uint8, state *[3]uint64) int
-TEXT ·replayTokensStepARM64(SB), NOSPLIT, $0-56
+// func replayTokensStep(buf *uint16, n int, proba, shift, norm *uint8, state *[3]uint64) int
+TEXT ·replayTokensStep(SB), NOSPLIT, $0-56
 	MOVD buf+0(FP), R0
 	MOVD n+8(FP), R1
 	MOVD proba+16(FP), R2

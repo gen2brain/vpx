@@ -482,8 +482,8 @@ const (
 )
 
 func backwardRefsCost(argb []uint32, xsize int, chain *hashChain, cacheBits uint,
-	m *costModel, cache *colorCache, cost []float64, dist []uint16, path []int, refs []ref, greenOnly bool,
-) ([]ref, []int) {
+	m *costModel, cache *colorCache, cost []float64, dist []uint16, refs []ref, greenOnly bool,
+) []ref {
 	n := len(argb)
 	cost = cost[:n]
 	dist = dist[:n]
@@ -607,28 +607,18 @@ func backwardRefsCost(argb []uint32, xsize int, chain *hashChain, cacheBits uint
 		}
 	}
 
-	path = path[:0]
-
-	for i := n - 1; i >= 0; {
-		l := int(dist[i])
-		path = append(path, l)
-		i -= l
-	}
-
-	slices.Reverse(path)
-
+	// Trace directly into the alternate reference buffer. Each copy's
+	// offset is stored at its start, not at the end of the span.
 	refs = refs[:0]
-	i := 0
-
-	for _, l := range path {
+	for i := n; i > 0; {
+		l := int(dist[i-1])
+		i -= l
 		if l == 1 {
 			refs = append(refs, literalRef(argb[i]))
 		} else {
 			refs = append(refs, copyRef(ol[i]>>maxLengthBits, l))
 		}
-
-		i += l
 	}
-
-	return refs, path
+	slices.Reverse(refs)
+	return refs
 }

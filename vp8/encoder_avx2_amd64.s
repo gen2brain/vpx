@@ -38,52 +38,94 @@ loop:
 	VZEROUPPER
 	RET
 
+// Y2 holds signed levels and Y3 the dequantized coefficients.
+#define QUANTIZE_YMM \
+	VMOVDQU  (SI), Y0 \
+	VPXOR    Y1, Y1, Y1 \
+	VPCMPGTW Y0, Y1, Y1 \
+	VPXOR    Y1, Y0, Y0 \
+	VPSUBW   Y1, Y0, Y0 \
+	VMOVDQU 384(DX), Y6 \
+	VPADDW  Y6, Y0, Y0 \
+	VMOVDQU  352(DX), Y6 \
+	VPMULHUW Y6, Y0, Y2 \
+	VPMULLW  Y6, Y0, Y3 \
+	VPUNPCKLWD Y2, Y3, Y4 \
+	VPUNPCKHWD Y2, Y3, Y5 \
+	VMOVDQU     128(DX), X6 \
+	VINSERTI128 $1, 160(DX), Y6, Y6 \
+	VPADDD      Y6, Y4, Y4 \
+	VMOVDQU     144(DX), X7 \
+	VINSERTI128 $1, 176(DX), Y7, Y7 \
+	VPADDD      Y7, Y5, Y5 \
+	VPSRAD $17, Y4, Y4 \
+	VPSRAD $17, Y5, Y5 \
+	VPACKSSDW Y5, Y4, Y2 \
+	VPMINSW   qk2047y<>(SB), Y2, Y2 \
+	VMOVDQU 320(DX), Y6 \
+	VPMULLW Y6, Y2, Y3 \
+	VPXOR  Y1, Y2, Y2 \
+	VPSUBW Y1, Y2, Y2 \
+	VPXOR  Y1, Y3, Y3 \
+	VPSUBW Y1, Y3, Y3
+
 // func quantizeAVX2(in, out *int16, m *qmatrix)
 TEXT ·quantizeAVX2(SB), NOSPLIT, $0-24
 	MOVQ in+0(FP), SI
 	MOVQ out+8(FP), DI
 	MOVQ m+16(FP), DX
 
-	VMOVDQU  (SI), Y0
-	VPXOR    Y1, Y1, Y1
-	VPCMPGTW Y0, Y1, Y1
-	VPXOR    Y1, Y0, Y0
-	VPSUBW   Y1, Y0, Y0
-
-	VMOVDQU 384(DX), Y6
-	VPADDW  Y6, Y0, Y0
-
-	VMOVDQU  352(DX), Y6
-	VPMULHUW Y6, Y0, Y2
-	VPMULLW  Y6, Y0, Y3
-
-	VPUNPCKLWD Y2, Y3, Y4
-	VPUNPCKHWD Y2, Y3, Y5
-
-	VMOVDQU     128(DX), X6
-	VINSERTI128 $1, 160(DX), Y6, Y6
-	VPADDD      Y6, Y4, Y4
-
-	VMOVDQU     144(DX), X7
-	VINSERTI128 $1, 176(DX), Y7, Y7
-	VPADDD      Y7, Y5, Y5
-
-	VPSRAD $17, Y4, Y4
-	VPSRAD $17, Y5, Y5
-
-	VPACKSSDW Y5, Y4, Y2
-	VPMINSW   qk2047y<>(SB), Y2, Y2
-
-	VMOVDQU 320(DX), Y6
-	VPMULLW Y6, Y2, Y3
-
-	VPXOR  Y1, Y2, Y2
-	VPSUBW Y1, Y2, Y2
-	VPXOR  Y1, Y3, Y3
-	VPSUBW Y1, Y3, Y3
-
+	QUANTIZE_YMM
 	VMOVDQU Y2, (DI)
 	VMOVDQU Y3, (SI)
+	VZEROUPPER
+	RET
+
+// Zigzag order: 0 1 4 8 5 2 3 6 | 9 12 13 10 7 11 14 15.
+DATA zzSame<>+0(SB)/8, $0x8080090803020100
+DATA zzSame<>+8(SB)/8, $0x0d0c070605040b0a
+DATA zzSame<>+16(SB)/8, $0x05040b0a09080302
+DATA zzSame<>+24(SB)/8, $0x0f0e0d0c07068080
+GLOBL zzSame<>(SB), RODATA|NOPTR, $32
+
+DATA zzSwap<>+0(SB)/8, $0x0100808080808080
+DATA zzSwap<>+8(SB)/8, $0x8080808080808080
+DATA zzSwap<>+16(SB)/8, $0x8080808080808080
+DATA zzSwap<>+24(SB)/8, $0x8080808080800f0e
+GLOBL zzSwap<>(SB), RODATA|NOPTR, $32
+
+// func quantizeZigzagAVX2(in, out *int16, m *qmatrix, first int) int
+TEXT ·quantizeZigzagAVX2(SB), NOSPLIT, $0-40
+	MOVQ in+0(FP), SI
+	MOVQ out+8(FP), DI
+	MOVQ m+16(FP), DX
+	MOVQ first+24(FP), CX
+	MOVWLZX (SI), AX
+	QUANTIZE_YMM
+	VMOVDQU Y3, (SI)
+	TESTQ CX, CX
+	JZ zigzag
+	MOVW AX, (SI)
+zigzag:
+	VPERM2I128 $1, Y2, Y2, Y4
+	VPSHUFB zzSame<>(SB), Y2, Y2
+	VPSHUFB zzSwap<>(SB), Y4, Y4
+	VPOR Y2, Y4, Y2
+	VMOVDQU Y2, (DI)
+
+	// Each nonzero level contributes two set bits. An empty block
+	// returns first, including when only the DC coefficient was skipped.
+	VPXOR Y0, Y0, Y0
+	VPCMPEQW Y0, Y2, Y0
+	VPMOVMSKB Y0, AX
+	NOTL AX
+	TESTL AX, AX
+	JZ done
+	BSRL AX, CX
+	SHRL $1, CX
+	INCL CX
+done:
+	MOVQ CX, ret+32(FP)
 	VZEROUPPER
 	RET
 

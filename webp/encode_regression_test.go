@@ -166,7 +166,7 @@ func TestOverlappingCopyCosts(t *testing.T) {
 		model.build(&hist, 0)
 		got, want := make([]float64, n), make([]float64, n)
 		dist, steps := make([]uint16, n), make([]uint16, n)
-		backwardRefsCost(pix, 32, &chain, 0, &model, nil, got, dist, nil, nil, true)
+		backwardRefsCost(pix, 32, &chain, 0, &model, nil, got, dist, nil, true)
 		for i := range want {
 			want[i] = math.Inf(1)
 		}

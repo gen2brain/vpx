@@ -69,13 +69,15 @@ func parseVP8LHeader(b []byte) (vp8lHeader, error) {
 	return r.readVP8LHeader()
 }
 
+const colorCacheMul = 0x1e35a7bd
+
 type colorCache struct {
 	bits uint
 	data []uint32
 }
 
 func (c *colorCache) index(argb uint32) uint32 {
-	return argb * 0x1e35a7bd >> (32 - c.bits)
+	return argb * colorCacheMul >> (32 - c.bits)
 }
 
 func (c *colorCache) insert(argb uint32) {
@@ -631,7 +633,7 @@ func (d *losslessDecoder) decodeImageData(width, height int, info *huffmanInfo, 
 				data := cache.data
 
 				for _, v := range dst {
-					data[v*0x1e35a7bd>>shift] = v
+					data[v*colorCacheMul>>shift] = v
 				}
 			}
 

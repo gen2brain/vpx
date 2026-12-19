@@ -112,7 +112,6 @@ type encoder struct {
 	lossless  losslessEncoder
 	lossy     vp8.Encoder
 	argb      []uint32
-	alpha     []uint32
 	yuv       *image.YCbCr
 	alphaDone chan []byte
 
@@ -212,7 +211,8 @@ func (e *encoder) yuvPlanes(m image.Image) (*vp8.Picture, []byte, int) {
 	return &e.pic, alpha, aStride
 }
 
-func (e *encoder) alphaFromARGB(px []uint32) bool {
+// Once downsampling is complete the ARGB scratch can hold the alpha image.
+func alphaFromARGB(px []uint32) bool {
 	n := len(px)
 	i := 0
 	opaque := true
@@ -237,11 +237,8 @@ func (e *encoder) alphaFromARGB(px []uint32) bool {
 		return false
 	}
 
-	e.alpha = grow(e.alpha, n)
-	dst := e.alpha
-
 	for j, v := range px {
-		dst[j] = argbBlack | (v>>24)<<8
+		px[j] = argbBlack | (v>>24)<<8
 	}
 
 	return true
@@ -276,11 +273,11 @@ func (e *encoder) alphaFromPlane(a []byte, stride, width, height int) bool {
 		return false
 	}
 
-	e.alpha = grow(e.alpha, width*height)
+	e.argb = grow(e.argb, width*height)
 
 	for y := range height {
 		row := a[y*stride : y*stride+width]
-		dst := e.alpha[y*width : y*width+width]
+		dst := e.argb[y*width : y*width+width]
 
 		for x, v := range row {
 			dst[x] = argbBlack | uint32(v)<<8
@@ -304,7 +301,7 @@ func frameWorkers(o EncodeOptions, pixels int, transparent bool) (int, bool) {
 }
 
 func runAlphaEncode(e *encoder, width, height int, o EncodeOptions) {
-	e.alphaDone <- e.lossless.encodeAlpha(e.alpha, width, height, o)
+	e.alphaDone <- e.lossless.encodeAlpha(e.argb, width, height, o)
 }
 
 func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error) {
@@ -335,7 +332,10 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 		px := e.toARGB(m)
 		pic = e.picture(width, height)
 		downsampleARGB(px, e.yuv)
-		transparent = e.alphaFromARGB(px)
+		transparent = alphaFromARGB(px)
+		if transparent && !o.Exact {
+			cleanupTransparent(e.yuv, px)
+		}
 	case alpha != nil:
 		transparent = e.alphaFromPlane(alpha, stride, width, height)
 	}
@@ -368,7 +368,7 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 	}
 
 	if !parallelAlpha {
-		alphaPayload = e.lossless.encodeAlpha(e.alpha, width, height, o)
+		alphaPayload = e.lossless.encodeAlpha(e.argb, width, height, o)
 	}
 
 	e.chunks[0] = chunkOut{id: fccALPH, payload: alphaPayload}

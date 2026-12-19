@@ -277,3 +277,49 @@ TEXT ·quantizeSSE(SB), NOSPLIT, $0-24
 	QHALF(0, 0, 128, 144)
 	QHALF(16, 16, 160, 176)
 	RET
+
+// func replayTokensStep(buf *uint16, n int, proba, shift, norm *uint8, state *[3]uint64) int
+TEXT ·replayTokensStep(SB), NOSPLIT, $0-56
+	MOVQ buf+0(FP), SI
+	MOVQ n+8(FP), DI
+	MOVQ proba+16(FP), R8
+	MOVQ shift+24(FP), R9
+	MOVQ norm+32(FP), R10
+	MOVQ state+40(FP), AX
+	MOVQ (AX), R11
+	MOVQ 8(AX), R12
+	MOVQ 16(AX), R13
+	XORL DX, DX
+loop:
+	MOVWLZX (SI)(DX*2), BX
+	MOVL BX, AX
+	ANDL $2047, AX
+	MOVBLZX (R8)(AX*1), AX
+	IMULL R12, AX
+	SHRL $8, AX
+
+	// Select split or rng - (split + 1) and update value for a one.
+	LEAL 1(AX), CX
+	SUBL CX, R12
+	TESTL $2048, BX
+	CMOVLNE R12, AX
+	MOVL $0, BX
+	CMOVLEQ BX, CX
+	ADDQ CX, R11
+
+	MOVBLZX (R9)(AX*1), CX
+	MOVBLZX (R10)(AX*1), R12
+	SHLQ CX, R11
+	ADDQ CX, R13
+	INCQ DX
+	CMPQ R13, $32
+	JGT done
+	CMPQ DX, DI
+	JLT loop
+done:
+	MOVQ state+40(FP), AX
+	MOVQ R11, (AX)
+	MOVQ R12, 8(AX)
+	MOVQ R13, 16(AX)
+	MOVQ DX, ret+48(FP)
+	RET

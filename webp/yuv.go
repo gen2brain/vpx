@@ -233,3 +233,64 @@ func argbToYUVA(px []uint32, w, h int, img *image.NYCbCrA) {
 		}
 	}
 }
+
+// cleanupTransparent runs on encoder-owned 4:2:0 planes only. As in
+// WebPCleanupTransparentArea, use the mean visible luma at cutout edges
+// and flatten runs of fully transparent 4x4 transform blocks to a common YUV value.
+func cleanupTransparent(p *image.YCbCr, alpha []uint32) {
+	width, height := p.Rect.Dx(), p.Rect.Dy()
+	for y := 0; y < height; y += 4 {
+		h := min(4, height-y)
+		var luma, u, v byte
+		run := false
+		for x := 0; x < width; x += 4 {
+			w := min(4, width-x)
+			sum, count := 0, 0
+			for j := range h {
+				off := (y+j)*width + x
+				row := p.Y[(y+j)*p.YStride+x:][:w]
+				for i, a := range alpha[off : off+w] {
+					if byte(a>>8) != 0 {
+						count++
+						sum += int(row[i])
+					}
+				}
+			}
+			if count == 0 && w == 4 && h == 4 {
+				c := y/2*p.CStride + x/2
+				if !run {
+					luma, u, v = p.Y[y*p.YStride+x], p.Cb[c], p.Cr[c]
+					run = true
+				}
+				for j := range 4 {
+					row := p.Y[(y+j)*p.YStride+x:][:4]
+					for i := range row {
+						row[i] = luma
+					}
+				}
+				for j := range 2 {
+					off := c + j*p.CStride
+					for i := range 2 {
+						p.Cb[off+i], p.Cr[off+i] = u, v
+					}
+				}
+				continue
+			}
+
+			run = false
+			if count == 0 || count == w*h {
+				continue
+			}
+			avg := byte(sum / count)
+			for j := range h {
+				off := (y+j)*width + x
+				row := p.Y[(y+j)*p.YStride+x:][:w]
+				for i, a := range alpha[off : off+w] {
+					if byte(a>>8) == 0 {
+						row[i] = avg
+					}
+				}
+			}
+		}
+	}
+}

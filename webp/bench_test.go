@@ -218,3 +218,32 @@ func BenchmarkColorIndexing(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkEncodeAlpha(b *testing.B) {
+	for _, name := range []string{"lossy_alpha.webp", "lossless_alpha.webp"} {
+		img, err := Decode(bytes.NewReader(benchFile(b, name)))
+		if err != nil {
+			b.Fatal(err)
+		}
+		r := img.Bounds()
+		a := image.NewAlpha(r)
+		draw.Draw(a, r, img, r.Min, draw.Src)
+
+		b.Run(name, func(b *testing.B) {
+			var e encoder
+			w, h := r.Dx(), r.Dy()
+			o := EncodeOptions{Quality: 75, Method: 4}
+			if !e.alphaFromPlane(a.Pix, a.Stride, w, h) {
+				b.Fatal("expected non-opaque alpha")
+			}
+			size := len(e.lossless.encodeAlpha(e.argb, w, h, o))
+			b.SetBytes(int64(w * h))
+			b.ReportAllocs()
+			for b.Loop() {
+				e.alphaFromPlane(a.Pix, a.Stride, w, h)
+				e.lossless.encodeAlpha(e.argb, w, h, o)
+			}
+			b.ReportMetric(float64(size), "bytes/ALPH")
+		})
+	}
+}

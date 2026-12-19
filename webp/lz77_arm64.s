@@ -47,8 +47,8 @@ done:
 	MOVD R3, ret+24(FP)
 	RET
 
-// func fillChainMatchesARM64(argb, chain *uint32, size, xsize, window, iterMax, lowEffort int)
-TEXT ·fillChainMatchesARM64(SB), NOSPLIT, $0-56
+// func fillChainMatchesAsm(argb, chain *uint32, size, xsize, window, iterMax, lowEffort int)
+TEXT ·fillChainMatchesAsm(SB), NOSPLIT, $0-56
 	MOVD argb+0(FP), R0
 	MOVD chain+8(FP), R1
 	MOVD size+16(FP), R2

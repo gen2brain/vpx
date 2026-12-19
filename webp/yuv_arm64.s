@@ -138,8 +138,8 @@ loop:
 #define UMLAL_S(m, n, d)  WORD $(0x2E608000 | ((m) << 16) | ((n) << 5) | (d))
 #define UMLAL2_S(m, n, d) WORD $(0x6E608000 | ((m) << 16) | ((n) << 5) | (d))
 
-// func argbRowToYNEON(src *uint32, y *byte, n int)
-TEXT ·argbRowToYNEON(SB), NOSPLIT, $0-24
+// func argbRowToYAsm(src *uint32, y *byte, n int)
+TEXT ·argbRowToYAsm(SB), NOSPLIT, $0-24
 	MOVD src+0(FP), R0
 	MOVD y+8(FP), R1
 	MOVD n+16(FP), R2

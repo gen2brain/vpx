@@ -135,13 +135,11 @@ type losslessEncoder struct {
 	model      costModel
 	cost       []float64
 	dpLen      []uint16
-	path       []int
 	optimal    bool
 	topRefs    []ref
 
 	method     int
 	palettized bool
-	greenOnly  bool
 }
 
 func (e *losslessEncoder) release() {
@@ -301,7 +299,7 @@ func (e *losslessEncoder) bestRefs(argb []uint32, xsize, quality int, lowEffort,
 		return e.refs, 0, false
 	}
 
-	cacheBits := e.bestCacheBits(argb, e.refs)
+	cacheBits := e.bestCacheBits(argb, e.refs, greenOnly)
 
 	e.hist.reset(cacheBits)
 	e.hist.storeRefs(e.refs, xsize)
@@ -310,8 +308,8 @@ func (e *losslessEncoder) bestRefs(argb []uint32, xsize, quality int, lowEffort,
 	e.cost = grow(e.cost, len(argb))
 	e.dpLen = grow(e.dpLen, len(argb))
 
-	e.alt, e.path = backwardRefsCost(argb, xsize, &e.chain, cacheBits,
-		&e.model, &e.cache, e.cost, e.dpLen, e.path, e.alt, greenOnly)
+	e.alt = backwardRefsCost(argb, xsize, &e.chain, cacheBits,
+		&e.model, &e.cache, e.cost, e.dpLen, e.alt, greenOnly)
 
 	if e.refsCost(e.alt, xsize) < e.refsCost(e.refs, xsize) {
 		e.refs, e.alt = e.alt, e.refs
@@ -372,7 +370,10 @@ func (e *losslessEncoder) cacheCost(argb []uint32, refs []ref, cacheBits uint) f
 		entropy(e.hist.blue[:]) + entropy(e.hist.alpha[:])
 }
 
-func (e *losslessEncoder) bestCacheBits(argb []uint32, refs []ref) uint {
+func (e *losslessEncoder) bestCacheBits(argb []uint32, refs []ref, greenOnly bool) uint {
+	if greenOnly && len(argb) >= 4096 {
+		return greenCacheBits(argb, refs)
+	}
 	best := uint(0)
 	bestCost := e.cacheCost(argb, refs, 0)
 
@@ -397,7 +398,7 @@ func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quali
 		if hasCache {
 			cacheBits = knownCache
 		} else {
-			cacheBits = e.bestCacheBits(argb, refs)
+			cacheBits = e.bestCacheBits(argb, refs, greenOnly)
 		}
 
 		if cacheBits > 0 {
@@ -413,7 +414,7 @@ func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quali
 		w.write(0, 1)
 	}
 
-	if top && !lowEffort {
+	if top && e.optimal {
 		ysize := (len(argb) + xsize - 1) / xsize
 
 		if bits, mw, groups := e.metaGroups(refs, xsize, ysize, cacheBits, greenOnly); groups > 1 {
@@ -492,45 +493,8 @@ func (e *losslessEncoder) encode(argb []uint32, width, height int, o EncodeOptio
 	w.write(b2u(hasAlpha(argb)), 1)
 	w.write(vp8lVersion, 3)
 
-	e.greenOnly = false
 	e.encodeStream(&w, argb, width, height, o)
 
-	e.out = w.flush()
-
-	return e.out
-}
-
-func (e *losslessEncoder) encodeAlpha(argb []uint32, width, height int, o EncodeOptions) []byte {
-	var w lbitWriter
-
-	w.init(e.out)
-
-	w.write(alphaLossless, 8)
-	mark := w.mark()
-	e.greenOnly = true
-	e.encodeStream(&w, argb, width, height, o)
-
-	// Alpha always fits a palette, but above 16 levels the indices no
-	// longer pack multiple pixels per byte. Try spatial prediction too.
-	if o.Method >= 4 && e.palettized && len(e.palette) > 16 {
-		// Keep both writers until the winner is known. Swapping buffers
-		// avoids copying the palette stream to a snapshot and back.
-		palette := w
-		w.init(e.snap)
-		w.write(alphaLossless, 8)
-		e.palettized = false
-		e.encodePredictor(&w, argb, width, height, o, true)
-		w.write(0, 1)
-		if w.count(mark) < palette.count(mark) {
-			e.encodeImage(&w, argb, width, o.Quality, false, true, true)
-		}
-		if w.count(mark) >= palette.count(mark) {
-			w, palette = palette, w
-		}
-		e.snap = palette.buf
-	}
-
-	e.greenOnly = false
 	e.out = w.flush()
 
 	return e.out
@@ -546,7 +510,6 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 
 	palette, usePalette := e.pmap.build(argb, e.palette)
 	e.palette = palette
-	greenOnly := e.greenOnly
 
 	if usePalette {
 		e.palettized = true
@@ -565,15 +528,14 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 		e.pmap.mapToPalette(argb, e.packed, width, height, bits)
 
 		argb = e.packed
-		greenOnly = true
 	} else {
 		putTransform(w, subtractGreenTransform)
 
 		subtractGreenForward(argb)
 
-		bits := e.encodePredictor(w, argb, width, height, o, greenOnly)
+		bits := e.encodePredictor(w, argb, width, height, o, false)
 
-		if o.Method >= 6 && !greenOnly && !redBlueAlwaysZero(argb) {
+		if o.Method >= 6 && !redBlueAlwaysZero(argb) {
 			tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
 			e.crossColorPass(w, argb, width, height, bits, tw, th, xsize, o)
 
@@ -583,12 +545,16 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 
 	w.write(0, 1)
 
-	e.encodeImage(w, argb, xsize, o.Quality, lowEffort, true, greenOnly)
+	e.encodeImage(w, argb, xsize, o.Quality, lowEffort, true, usePalette)
 }
 
 func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions, greenOnly bool) int {
 	lowEffort := o.Method == 0
 	bits := transformBits(o.Method)
+	if greenOnly && o.Method >= 4 {
+		// Small prediction tiles follow the edges of alpha masks.
+		bits = 4
+	}
 	tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
 
 	putTransform(w, predictorTransform)
@@ -639,4 +605,62 @@ func hasAlpha(argb []uint32) bool {
 	}
 
 	return false
+}
+
+// greenCacheBits evaluates every cache size in a single pass. The cache
+// index is a prefix of the hash. A hit at b bits is also a hit at every
+// larger width, so only update the shorter prefixes and count the first hit.
+func greenCacheBits(argb []uint32, refs []ref) uint {
+	var keys [2 << maxCacheBits]uint32
+	var hits [maxCacheBits + 1][256]uint32
+	var counts [numLiteralCodes + numLengthCodes + 1<<maxCacheBits]uint32
+	const base = numLiteralCodes + numLengthCodes
+
+	i := 0
+	for _, r := range refs {
+		end := i + int(r.len)
+		if r.mode == refCopy {
+			code, _, _ := prefixEncode(int(r.len))
+			counts[numLiteralCodes+code]++
+			// Replaying the previous distance pixels leaves every slot
+			// unchanged. Only the trailing partial period matters.
+			if int(r.value) <= int(r.len) {
+				i = end - int(r.len)%int(r.value)
+			}
+		} else {
+			counts[byte(r.value>>8)]++
+		}
+		for _, v := range argb[i:end] {
+			hash := v * colorCacheMul
+			for b := uint(1); b <= maxCacheBits; b++ {
+				k := 1<<b + int(hash>>(32-b))
+				if keys[k] == v {
+					if r.mode == refLiteral {
+						hits[b][byte(v>>8)]++
+					}
+					break
+				}
+				keys[k] = v
+			}
+		}
+		i = end
+	}
+
+	// In green-only streams each level identifies a unique pixel value.
+	best, cost := uint(0), entropy(counts[:base])
+	mask := argb[0] &^ 0xff00
+	var cached [256]uint32
+	for b := uint(1); b <= maxCacheBits; b++ {
+		clear(counts[base : base+1<<b])
+		for g, n := range hits[b][:] {
+			counts[g] -= n
+			cached[g] += n
+			key := (mask | uint32(g)<<8) * colorCacheMul >> (32 - b)
+			counts[base+key] += cached[g]
+		}
+		if c := entropy(counts[:base+1<<b]); c < cost {
+			best, cost = b, c
+		}
+	}
+	return best
 }

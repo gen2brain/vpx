@@ -246,6 +246,27 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 		aboveMode = int(modes[(ty-1)*tilesPerRow+tx] >> 8 & 0xff)
 	}
 
+	// A tile of zeros needs no prediction search. Mode 0 produces zero
+	// residuals except at the image boundaries, where the left/top
+	// predictors are mandatory. Check those samples too.
+	zero := true
+	for y := y0; y < y1 && zero; y++ {
+		for _, p := range px[y*width+x0 : y*width+x1] {
+			if byte(p>>8) != 0 {
+				zero = false
+				break
+			}
+		}
+	}
+	if zero && (x0 != 0 || y0 == 0 || byte(px[(y0-1)*width]>>8) == 0) &&
+		(y0 != 0 || x0 == 0 || byte(px[x0-1]>>8) == 0) {
+		n := uint32((x1 - x0) * (y1 - y0))
+		*accSum += n
+		*accShan += shannon(acc[0]+n) - shannon(acc[0])
+		acc[0] += n
+		return 0
+	}
+
 	var best [256]uint32
 	bestCost := math.Inf(1)
 	bestMode := 0
