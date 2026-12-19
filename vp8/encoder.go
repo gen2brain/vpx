@@ -58,12 +58,12 @@ type Encoder struct {
 	info                 []mbInfo
 	ctx                  []mbCtx
 
-	hdr        boolEnc
-	tok        boolEnc
-	out        []byte
-	pipe       *encPipeline
-	wf         *wfState
-	useRowToks bool
+	hdr     boolEnc
+	tok     boolEnc
+	out     []byte
+	pipe    *encPipeline
+	wf      *wfState
+	rowToks []tokenRow
 
 	tryI4, rdUV, rdI16, trellis bool
 	keyFrame                    bool
@@ -177,16 +177,33 @@ func filterForQuant(q int) int {
 	return min(level, 63)
 }
 
-func (e *Encoder) allocFrame() {
+func (e *Encoder) allocFrame(still bool) {
 	e.rec.hdr = FrameHeader{KeyFrame: e.keyFrame, Show: true, Width: e.src.Width, Height: e.src.Height}
 	e.rec.mbW, e.rec.mbH = e.mbW, e.mbH
 
 	e.rec.sixtap = true
 	e.rec.fullPixel = -1
-	e.rec.alloc()
+	if still {
+		// Prediction needs only unfiltered edge samples. There is no
+		// future reference frame to store, filter or extend.
+		e.rec.allocW, e.rec.allocH = 0, 0
+		e.rec.pic = Picture{}
+		e.rec.allocRows()
+		n := e.mbW * e.mbH
+		if cap(e.rec.segmap) < n {
+			e.rec.segmap = make([]uint8, n)
+		}
+		e.rec.segmap = e.rec.segmap[:n]
+	} else {
+		e.rec.alloc()
+	}
 	e.setupSegments()
 	if !e.rec.seg.enabled {
 		e.useBaseQuant()
+	}
+	if still {
+		e.rec.filterType = 0
+		return
 	}
 	e.rec.filter = filterHeader{level: e.filterLevel}
 
@@ -206,6 +223,10 @@ func (e *Encoder) alloc() {
 	}
 
 	e.info = e.info[:e.mbW*e.mbH]
+	if cap(e.rowToks) < e.mbH {
+		e.rowToks = make([]tokenRow, e.mbH)
+	}
+	e.rowToks = e.rowToks[:e.mbH]
 
 	if cap(e.ctx) < e.mbW {
 		e.ctx = make([]mbCtx, e.mbW)
@@ -967,17 +988,23 @@ func (e *Encoder) Release() {
 // Encode writes src as a key frame. Every reference buffer is refreshed, so the
 // frame stands alone and any following inter frame predicts from it.
 func (e *Encoder) Encode(src *Picture, o EncodeOptions) ([]byte, error) {
-	return e.encodeFrame(src, o, true)
+	return e.encodeFrame(src, o, true, false)
+}
+
+// EncodeStill writes the same key frame as Encode without retaining a
+// reconstructed picture. A subsequent EncodeInter requires a new Encode.
+func (e *Encoder) EncodeStill(src *Picture, o EncodeOptions) ([]byte, error) {
+	return e.encodeFrame(src, o, true, true)
 }
 
 // EncodeInter writes src as an inter frame predicted from the frame last
 // encoded. It fails with [ErrInvalid] before any key frame, or if src does not
 // have the dimensions of that key frame.
 func (e *Encoder) EncodeInter(src *Picture, o EncodeOptions) ([]byte, error) {
-	return e.encodeFrame(src, o, false)
+	return e.encodeFrame(src, o, false, false)
 }
 
-func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, error) {
+func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key, still bool) ([]byte, error) {
 	if src.Width <= 0 || src.Height <= 0 || src.Width >= maxDimension || src.Height >= maxDimension {
 		return nil, ErrInvalid
 	}
@@ -991,7 +1018,7 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 	e.mbH = (src.Height + 15) / 16
 	e.keyFrame = key
 
-	if key {
+	if key && !still {
 		e.rec.lastIdx, e.rec.goldenIdx, e.rec.altIdx = 0, 0, 0
 		e.rec.ensureBuffers()
 		clear(e.rec.refCnt)
@@ -999,7 +1026,7 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 	}
 
 	e.setup(o)
-	e.allocFrame()
+	e.allocFrame(still)
 
 	if e.keyFrame {
 		e.rec.resetEntropy()
@@ -1042,7 +1069,9 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 			// A large map alone can push partition zero over its limit.
 			if e.rec.seg.enabled {
 				e.useBaseQuant()
-				e.rec.precomputeFilterStrengths()
+				if !still {
+					e.rec.precomputeFilterStrengths()
+				}
 				continue
 			}
 
@@ -1055,6 +1084,17 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 		}
 	}
 
+	// Reserve roughly one bit per decision. The arithmetic coder can
+	// still grow the buffer if the model underestimates the bit rate.
+	size := 0
+	for _, row := range e.rowToks {
+		for _, page := range row {
+			size += (len(page) + 7) / 8
+		}
+	}
+	if cap(e.tok.buf) < size {
+		e.tok.buf = make([]byte, 0, size)
+	}
 	e.tok.init(e.tok.buf)
 	e.replayTokens()
 
@@ -1065,13 +1105,19 @@ func (e *Encoder) encodeFrame(src *Picture, o EncodeOptions, key bool) ([]byte, 
 		tag |= 1
 	}
 
-	e.rec.refreshGolden = true
-	e.rec.refreshAlt = true
-	e.rec.refreshLast = true
-	e.rec.copyGolden = 0
-	e.rec.copyAlt = 0
-	e.rec.rotateBuffers()
+	if !still {
+		e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
+		e.rec.refreshGolden = true
+		e.rec.refreshAlt = true
+		e.rec.refreshLast = true
+		e.rec.copyGolden = 0
+		e.rec.copyAlt = 0
+		e.rec.rotateBuffers()
+	}
 
+	if n := 10 + len(header) + len(tokens); cap(e.out) < n {
+		e.out = make([]byte, 0, n)
+	}
 	out := e.out[:0]
 
 	out = append(out, byte(tag), byte(tag>>8), byte(tag>>16))

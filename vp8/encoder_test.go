@@ -1,6 +1,7 @@
 package vp8
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -396,6 +397,7 @@ func TestModeSearchLumaContext(t *testing.T) {
 
 	for y := range e.mbH {
 		e.startRow(y)
+		e.tokens.beginRow(&e.rowToks[y])
 		e.writeLeftCtx = mbCtx{}
 		for x := range e.mbW {
 			e.loadLumaContext(x)
@@ -427,6 +429,7 @@ func TestModeSearchLumaContext(t *testing.T) {
 			e.saveLumaContext(x, &lv, m.i4x4)
 			e.writeMB(x, &lv, m)
 		}
+		e.tokens.endRow()
 	}
 }
 
@@ -440,5 +443,81 @@ func TestSkipProbabilityWithoutSkippedBlocks(t *testing.T) {
 	e.skipProbability()
 	if !e.useSkip {
 		t.Fatal("skipped macroblock needs a skip flag")
+	}
+}
+
+func TestEncodeStillMatchesVideo(t *testing.T) {
+	var still, video Encoder
+	rng := rand.New(rand.NewPCG(25, 41))
+	for _, size := range [][2]int{{269, 259}, {17, 13}, {1, 1025}, {269, 259}} {
+		pic := testPicture(size[0], size[1])
+		for i := range pic.Y {
+			pic.Y[i] = byte(rng.Uint32())
+		}
+		for _, method := range []int{0, 4, 6} {
+			o := EncodeOptions{Quality: 90, Method: method, Threads: 1}
+			want, err := video.Encode(pic, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, workers := range []int{4, 1} {
+				o.Threads = workers
+				got, err := still.EncodeStill(pic, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("%v method %d workers %d: different key frame", size, method, workers)
+				}
+				if len(still.rec.frames) != 0 || still.rec.pic.Y != nil {
+					t.Fatal("still encoder allocated a reference frame")
+				}
+			}
+		}
+	}
+	pic := testPicture(269, 259)
+	o := EncodeOptions{Quality: 75, Method: 4, Threads: 4}
+	for i := range 2 {
+		if _, err := still.EncodeStill(pic, o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := still.EncodeInter(pic, o); err != ErrInvalid {
+			t.Fatal("inter frame accepted after EncodeStill")
+		}
+		if _, err := still.Encode(pic, o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := still.EncodeInter(pic, o); err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+}
+
+func TestTokenPages(t *testing.T) {
+	var e mbEncoder
+	var row tokenRow
+	var levels [16]int16
+	for i := range levels {
+		levels[i] = maxLevel
+		if i&1 != 0 {
+			levels[i] = -maxLevel
+		}
+	}
+	for _, blocks := range []int{175, 0, 1, 240, 180} {
+		e.tokens.beginRow(&row)
+		for range blocks {
+			e.recordCoeffs(3, 0, 0, levels[:], 16)
+		}
+		e.tokens.endRow()
+		total := 0
+		for _, page := range row {
+			if len(page) == 0 || cap(page) != tokenPageSize {
+				t.Fatalf("page length %d, cap %d", len(page), cap(page))
+			}
+			total += len(page)
+		}
+		if total != blocks*16*19 {
+			t.Fatalf("%d blocks produced %d tokens", blocks, total)
+		}
 	}
 }

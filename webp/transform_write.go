@@ -2,6 +2,7 @@ package webp
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -234,6 +235,32 @@ func predictGreen(mode, l, tl, t, tr int) int {
 	}
 }
 
+// Prediction tiles often contain only a few distinct residuals. Walk
+// their set bits in symbol order to preserve the dense entropy sum.
+type greenHistogram struct {
+	count [256]uint32
+	used  [4]uint64
+}
+
+func (h *greenHistogram) add(v byte) {
+	h.count[v]++
+	h.used[v>>6] |= 1 << (v & 63)
+}
+
+func (h *greenHistogram) entropy(acc *[256]uint32, accSum uint32, accShan float64) float64 {
+	var sum uint32
+	delta := 0.0
+	for k, mask := range h.used {
+		for ; mask != 0; mask &= mask - 1 {
+			i := 64*k + bits.TrailingZeros64(mask)
+			x, y := h.count[i], acc[i]
+			sum += x
+			delta += shannon(y) - shannon(x) - shannon(x+y)
+		}
+	}
+	return delta - accShan + shannon(sum) + shannon(sum+accSum)
+}
+
 func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []uint32, tilesPerRow int, acc *[256]uint32, accSum *uint32, accShan *float64) int {
 	x0, y0 := tx<<bits, ty<<bits
 	x1, y1 := min(x0+1<<bits, width), min(y0+1<<bits, height)
@@ -276,7 +303,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 	innerY0 := max(y0, 1)
 
 	for mode := range numPredModes {
-		var h [256]uint32
+		var h greenHistogram
 
 		// Top boundary row (y == 0)
 		if y0 == 0 {
@@ -286,7 +313,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 				if x > 0 {
 					pred = int(px[x-1] >> 8 & 0xff)
 				}
-				h[uint8(cur-pred)]++
+				h.add(uint8(cur - pred))
 			}
 		}
 
@@ -296,7 +323,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 			up := px[(y-1)*width:]
 
 			if x0 == 0 {
-				h[uint8(int(row[0]>>8&0xff)-int(up[0]>>8&0xff))]++
+				h.add(uint8(int(row[0]>>8&0xff) - int(up[0]>>8&0xff)))
 			}
 
 			// Interior pixels: switch hoisted outside x loop!
@@ -304,54 +331,54 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 				switch mode {
 				case 0:
 					for x := innerX0; x < innerX1; x++ {
-						h[uint8(row[x]>>8)]++
+						h.add(uint8(row[x] >> 8))
 					}
 				case 1:
 					for x := innerX0; x < innerX1; x++ {
-						h[uint8((row[x]-row[x-1])>>8)]++
+						h.add(uint8((row[x] - row[x-1]) >> 8))
 					}
 				case 2:
 					for x := innerX0; x < innerX1; x++ {
-						h[uint8((row[x]-up[x])>>8)]++
+						h.add(uint8((row[x] - up[x]) >> 8))
 					}
 				case 3:
 					for x := innerX0; x < innerX1; x++ {
-						h[uint8((row[x]-up[x+1])>>8)]++
+						h.add(uint8((row[x] - up[x+1]) >> 8))
 					}
 				case 4:
 					for x := innerX0; x < innerX1; x++ {
-						h[uint8((row[x]-up[x-1])>>8)]++
+						h.add(uint8((row[x] - up[x-1]) >> 8))
 					}
 				case 5:
 					for x := innerX0; x < innerX1; x++ {
 						l := int(row[x-1] >> 8 & 0xff)
 						t := int(up[x] >> 8 & 0xff)
 						tr := int(up[x+1] >> 8 & 0xff)
-						h[uint8(int(row[x]>>8&0xff)-(((l+tr)>>1+t)>>1))]++
+						h.add(uint8(int(row[x]>>8&0xff) - (((l+tr)>>1 + t) >> 1)))
 					}
 				case 6:
 					for x := innerX0; x < innerX1; x++ {
 						l := int(row[x-1] >> 8 & 0xff)
 						tl := int(up[x-1] >> 8 & 0xff)
-						h[uint8(int(row[x]>>8&0xff)-((l+tl)>>1))]++
+						h.add(uint8(int(row[x]>>8&0xff) - ((l + tl) >> 1)))
 					}
 				case 7:
 					for x := innerX0; x < innerX1; x++ {
 						l := int(row[x-1] >> 8 & 0xff)
 						t := int(up[x] >> 8 & 0xff)
-						h[uint8(int(row[x]>>8&0xff)-((l+t)>>1))]++
+						h.add(uint8(int(row[x]>>8&0xff) - ((l + t) >> 1)))
 					}
 				case 8:
 					for x := innerX0; x < innerX1; x++ {
 						tl := int(up[x-1] >> 8 & 0xff)
 						t := int(up[x] >> 8 & 0xff)
-						h[uint8(int(row[x]>>8&0xff)-((tl+t)>>1))]++
+						h.add(uint8(int(row[x]>>8&0xff) - ((tl + t) >> 1)))
 					}
 				case 9:
 					for x := innerX0; x < innerX1; x++ {
 						t := int(up[x] >> 8 & 0xff)
 						tr := int(up[x+1] >> 8 & 0xff)
-						h[uint8(int(row[x]>>8&0xff)-((t+tr)>>1))]++
+						h.add(uint8(int(row[x]>>8&0xff) - ((t + tr) >> 1)))
 					}
 				case 10:
 					for x := innerX0; x < innerX1; x++ {
@@ -359,7 +386,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 						tl := int(up[x-1] >> 8 & 0xff)
 						t := int(up[x] >> 8 & 0xff)
 						tr := int(up[x+1] >> 8 & 0xff)
-						h[uint8(int(row[x]>>8&0xff)-(((l+tl)>>1+(t+tr)>>1)>>1))]++
+						h.add(uint8(int(row[x]>>8&0xff) - (((l+tl)>>1 + (t+tr)>>1) >> 1)))
 					}
 				case 11:
 					for x := innerX0; x < innerX1; x++ {
@@ -370,7 +397,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 						if absDiff(l-tl)-absDiff(t-tl) <= 0 {
 							pred = t
 						}
-						h[uint8(int(row[x]>>8&0xff)-pred)]++
+						h.add(uint8(int(row[x]>>8&0xff) - pred))
 					}
 				case 12:
 					for x := innerX0; x < innerX1; x++ {
@@ -378,7 +405,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 						tl := int(up[x-1] >> 8 & 0xff)
 						t := int(up[x] >> 8 & 0xff)
 						pred := int(clip255(uint32(l + t - tl)))
-						h[uint8(int(row[x]>>8&0xff)-pred)]++
+						h.add(uint8(int(row[x]>>8&0xff) - pred))
 					}
 				case 13:
 					for x := innerX0; x < innerX1; x++ {
@@ -387,7 +414,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 						t := int(up[x] >> 8 & 0xff)
 						ave := (l + t) >> 1
 						pred := int(clip255(uint32(ave + (ave-tl)/2)))
-						h[uint8(int(row[x]>>8&0xff)-pred)]++
+						h.add(uint8(int(row[x]>>8&0xff) - pred))
 					}
 				}
 			}
@@ -399,11 +426,11 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 				tl := int(up[x-1] >> 8 & 0xff)
 				t := int(up[x] >> 8 & 0xff)
 				tr := int(row[0] >> 8 & 0xff)
-				h[uint8(int(row[x]>>8&0xff)-predictGreen(mode, l, tl, t, tr))]++
+				h.add(uint8(int(row[x]>>8&0xff) - predictGreen(mode, l, tl, t, tr)))
 			}
 		}
 
-		cost := predictionBias(h[:]) + combinedEntropyFast(h[:], acc[:], *accSum, *accShan)
+		cost := predictionBias(h.count[:]) + h.entropy(acc, *accSum, *accShan)
 		if mode == leftMode {
 			cost -= predictorBias
 		}
@@ -414,7 +441,7 @@ func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []ui
 		if cost < bestCost {
 			bestCost = cost
 			bestMode = mode
-			best = h
+			best = h.count
 		}
 	}
 

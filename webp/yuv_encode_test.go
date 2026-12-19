@@ -83,3 +83,36 @@ func TestAlphaPredictorChoice(t *testing.T) {
 		}
 	}
 }
+
+func TestOpaqueScanlineImport(t *testing.T) {
+	var e, reference encoder
+	for _, size := range []image.Point{{X: 63, Y: 35}, {X: 35, Y: 63}, {X: 1, Y: 1}, {X: 28, Y: 31}} {
+		parent := image.NewNRGBA(image.Rect(0, 0, 81, 81))
+		for i := range parent.Pix {
+			parent.Pix[i] = byte(i * 17)
+			if i%4 == 3 {
+				parent.Pix[i] = 255
+			}
+		}
+		start := image.Pt(3, 5)
+		sub := parent.SubImage(image.Rectangle{Min: start, Max: start.Add(size)}).(*image.NRGBA)
+		for _, img := range []image.Image{sub, &image.RGBA{Pix: sub.Pix, Stride: sub.Stride, Rect: sub.Rect}} {
+			e.picture(size.X, size.Y)
+			if !e.downsampleOpaque(img) {
+				t.Fatal("opaque input fell back to full-frame conversion")
+			}
+			if len(e.argb) != 2*size.X {
+				t.Fatal("unexpected scratch size")
+			}
+			want := image.NewYCbCr(e.yuv.Rect, image.YCbCrSubsampleRatio420)
+			downsampleARGB(reference.toARGB(img), want)
+			if !bytes.Equal(want.Y, e.yuv.Y) || !bytes.Equal(want.Cb, e.yuv.Cb) || !bytes.Equal(want.Cr, e.yuv.Cr) {
+				t.Fatalf("%T %v: different planes", img, size)
+			}
+		}
+		sub.Pix[3] = 127
+		if e.downsampleOpaque(sub) {
+			t.Fatal("transparent input took opaque path")
+		}
+	}
+}

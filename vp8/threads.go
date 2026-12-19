@@ -261,12 +261,16 @@ func (e *Encoder) writeRows(p *encPipeline) {
 }
 
 func (e *Encoder) encodeRows() {
-	e.useRowToks = false
-
 	if n := e.wavefrontWorkers(); n > 1 {
 		e.encodeRowsWavefront(n)
 		return
 	}
+
+	// A single token writer can fill pages across scanline boundaries,
+	// avoiding a partially filled page per row on narrow frames.
+	e.rowToks = e.rowToks[:1]
+	e.tokens.beginRow(&e.rowToks[0])
+	defer e.tokens.endRow()
 
 	if e.keyFrame || !e.pipelined() {
 		for mbY := range e.mbH {
@@ -284,8 +288,6 @@ func (e *Encoder) encodeRows() {
 				e.rec.filterRow(e.rec.fInfoRow, mbY)
 			}
 		}
-
-		e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
 
 		return
 	}
@@ -316,8 +318,6 @@ func (e *Encoder) encodeRows() {
 	}
 
 	p.wg.Wait()
-
-	e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
 }
 
 func (d *Decoder) startParse(mbY int) {

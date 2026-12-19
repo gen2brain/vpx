@@ -45,65 +45,101 @@ var jpegYTable, jpegCTable = func() ([256]byte, [256]byte) {
 // uses a different rounding convention and stays in argbToYUVA.
 func downsampleARGB(px []uint32, dst *image.YCbCr) {
 	w, h := dst.Rect.Dx(), dst.Rect.Dy()
+	for y := 0; y < h; y += 2 {
+		n := min(2, h-y) * w
+		downsamplePair(px[y*w:y*w+n], dst, y)
+	}
+}
+
+// For opaque four-byte inputs RGBA and NRGBA have the same layout.
+// Only the two scanlines used by the current chroma row need staging.
+func (e *encoder) downsampleOpaque(m image.Image) bool {
+	var pix []byte
+	var stride int
+	switch src := m.(type) {
+	case *image.NRGBA:
+		if !src.Opaque() {
+			return false
+		}
+		pix, stride = src.Pix, src.Stride
+	case *image.RGBA:
+		if !src.Opaque() {
+			return false
+		}
+		pix, stride = src.Pix, src.Stride
+	default:
+		return false
+	}
+	w, h := e.yuv.Rect.Dx(), e.yuv.Rect.Dy()
+	e.argb = grow(e.argb, 2*w)
+	for y := 0; y < h; y += 2 {
+		nrgbaRowToARGB(e.argb[:w], pix[y*stride:], w)
+		if y+1 < h {
+			nrgbaRowToARGB(e.argb[w:], pix[(y+1)*stride:], w)
+		}
+		downsamplePair(e.argb, &e.yuv, y)
+	}
+	return true
+}
+
+func downsamplePair(px []uint32, dst *image.YCbCr, y int) {
+	w, h := dst.Rect.Dx(), dst.Rect.Dy()
 	lin := &chromaLinear
 	gam := &chromaGamma
+	top := px[:w]
+	bottom := top
+	argbRowToYFast(top, dst.Y[y*dst.YStride:])
+	if y+1 < h {
+		bottom = px[w : 2*w]
+		argbRowToYFast(bottom, dst.Y[(y+1)*dst.YStride:])
+	}
+	cbRow := dst.Cb[(y/2)*dst.CStride:]
+	crRow := dst.Cr[(y/2)*dst.CStride:]
 
-	for y := 0; y < h; y += 2 {
-		top := px[y*w : (y+1)*w]
-		bottom := top
-		argbRowToYFast(top, dst.Y[y*dst.YStride:])
-		if y+1 < h {
-			bottom = px[(y+1)*w : (y+2)*w]
-			argbRowToYFast(bottom, dst.Y[(y+1)*dst.YStride:])
-		}
-		cbRow := dst.Cb[(y/2)*dst.CStride:]
-		crRow := dst.Cr[(y/2)*dst.CStride:]
+	pairEnd := w &^ 1
+	for x := 0; x < pairEnd; x += 2 {
+		a, b, c, d := top[x], top[x+1], bottom[x], bottom[x+1]
+		var r, g, bl int
+		if (a & b & c & d) >= argbBlack {
+			sr := lin[byte(a>>16)] + lin[byte(b>>16)] + lin[byte(c>>16)] + lin[byte(d>>16)]
+			sg := lin[byte(a>>8)] + lin[byte(b>>8)] + lin[byte(c>>8)] + lin[byte(d>>8)]
+			sb := lin[byte(a)] + lin[byte(b)] + lin[byte(c)] + lin[byte(d)]
 
-		pairEnd := w &^ 1
-		for x := 0; x < pairEnd; x += 2 {
-			a, b, c, d := top[x], top[x+1], bottom[x], bottom[x+1]
-			var r, g, bl int
-			if (a & b & c & d) >= argbBlack {
-				sr := lin[byte(a>>16)] + lin[byte(b>>16)] + lin[byte(c>>16)] + lin[byte(d>>16)]
-				sg := lin[byte(a>>8)] + lin[byte(b>>8)] + lin[byte(c>>8)] + lin[byte(d>>8)]
-				sb := lin[byte(a)] + lin[byte(b)] + lin[byte(c)] + lin[byte(d)]
-
-				ir, fr := sr>>9, int(sr&511)
-				ig, fg := sg>>9, int(sg&511)
-				ib, fb := sb>>9, int(sb&511)
-				r = (gam[ir]*(512-fr) + gam[ir+1]*fr + 64) >> 7
-				g = (gam[ig]*(512-fg) + gam[ig+1]*fg + 64) >> 7
-				bl = (gam[ib]*(512-fb) + gam[ib+1]*fb + 64) >> 7
-			} else {
-				alpha := (a >> 24) + (b >> 24) + (c >> 24) + (d >> 24)
-				var inv uint32
-				if alpha != 0 {
-					inv = (1 << 19) / alpha
-				}
-				r = chromaSum(a, b, c, d, 16, inv)
-				g = chromaSum(a, b, c, d, 8, inv)
-				bl = chromaSum(a, b, c, d, 0, inv)
-			}
-			idx := x >> 1
-			cbRow[idx] = rgbToU(r, g, bl, yuvHalf<<2)
-			crRow[idx] = rgbToV(r, g, bl, yuvHalf<<2)
-		}
-
-		if w&1 != 0 {
-			x := pairEnd
-			a, c := top[x], bottom[x]
-			alpha := (a>>24)*2 + (c>>24)*2
+			ir, fr := sr>>9, int(sr&511)
+			ig, fg := sg>>9, int(sg&511)
+			ib, fb := sb>>9, int(sb&511)
+			r = (gam[ir]*(512-fr) + gam[ir+1]*fr + 64) >> 7
+			g = (gam[ig]*(512-fg) + gam[ig+1]*fg + 64) >> 7
+			bl = (gam[ib]*(512-fb) + gam[ib+1]*fb + 64) >> 7
+		} else {
+			alpha := (a >> 24) + (b >> 24) + (c >> 24) + (d >> 24)
 			var inv uint32
-			if alpha != 0 && alpha != 4*255 {
+			if alpha != 0 {
 				inv = (1 << 19) / alpha
 			}
-			r := chromaSum(a, a, c, c, 16, inv)
-			g := chromaSum(a, a, c, c, 8, inv)
-			bl := chromaSum(a, a, c, c, 0, inv)
-			idx := x >> 1
-			cbRow[idx] = rgbToU(r, g, bl, yuvHalf<<2)
-			crRow[idx] = rgbToV(r, g, bl, yuvHalf<<2)
+			r = chromaSum(a, b, c, d, 16, inv)
+			g = chromaSum(a, b, c, d, 8, inv)
+			bl = chromaSum(a, b, c, d, 0, inv)
 		}
+		idx := x >> 1
+		cbRow[idx] = rgbToU(r, g, bl, yuvHalf<<2)
+		crRow[idx] = rgbToV(r, g, bl, yuvHalf<<2)
+	}
+
+	if w&1 != 0 {
+		x := pairEnd
+		a, c := top[x], bottom[x]
+		alpha := (a>>24)*2 + (c>>24)*2
+		var inv uint32
+		if alpha != 0 && alpha != 4*255 {
+			inv = (1 << 19) / alpha
+		}
+		r := chromaSum(a, a, c, c, 16, inv)
+		g := chromaSum(a, a, c, c, 8, inv)
+		bl := chromaSum(a, a, c, c, 0, inv)
+		idx := x >> 1
+		cbRow[idx] = rgbToU(r, g, bl, yuvHalf<<2)
+		crRow[idx] = rgbToV(r, g, bl, yuvHalf<<2)
 	}
 }
 

@@ -273,8 +273,7 @@ func (e *losslessEncoder) clusterBlocks(n int, cacheBits uint, greenOnly bool, s
 	return e.mergeGroups(n, groups, cacheBits, greenOnly, sampleLit)
 }
 
-func (e *losslessEncoder) mergedCost(a, b int, greenOnly bool) float64 {
-	ha, hb := &e.groupHist[a], &e.groupHist[b]
+func (ha *histogram) mergedCost(hb *histogram, greenOnly bool) float64 {
 	if greenOnly {
 		c := planeMergeCost(ha.literal, hb.literal) + planeMergeCost(ha.dist[:], hb.dist[:])
 		if ha.litCount+hb.litCount > 0 {
@@ -307,7 +306,7 @@ func (e *losslessEncoder) mergeGroups(n, groups int, cacheBits uint, greenOnly b
 
 	for a := range groups {
 		for b := a + 1; b < groups; b++ {
-			pair[a*metaBins+b] = e.mergedCost(a, b, greenOnly)
+			pair[a*metaBins+b] = e.groupHist[a].mergedCost(&e.groupHist[b], greenOnly)
 		}
 	}
 
@@ -360,9 +359,13 @@ func (e *losslessEncoder) mergeGroups(n, groups int, cacheBits uint, greenOnly b
 				}
 
 				lo, hi := min(g, o), max(g, o)
-				pair[lo*metaBins+hi] = e.mergedCost(lo, hi, greenOnly)
+				pair[lo*metaBins+hi] = e.groupHist[lo].mergedCost(&e.groupHist[hi], greenOnly)
 			}
 		}
+	}
+
+	if greenOnly && !e.palettized && groups > 1 {
+		groups = e.remapAlphaBlocks(groups, cacheBits)
 	}
 
 	if greenOnly && groups > 1 {
@@ -383,6 +386,38 @@ func (e *losslessEncoder) mergeGroups(n, groups int, cacheBits uint, greenOnly b
 	}
 
 	return groups
+}
+
+// Initial clustering bins tiles by their coding cost. Equally expensive
+// tiles can use different symbols, especially on gradients. Reassign each
+// tile to the tree whose cost increases least, then rebuild the histograms.
+func (e *losslessEncoder) remapAlphaBlocks(groups int, cacheBits uint) int {
+	for i := range e.blocks {
+		b := &e.blocks[i]
+		best := math.Inf(1)
+		for g := range groups {
+			c := e.groupHist[g].mergedCost(b, true) - e.groupCost[g]
+			if c < best {
+				e.blockGroup[i], best = g, c
+			}
+		}
+	}
+	// The decoder infers the number of trees from the highest group
+	// in the map. Remove unused groups before writing the tree list.
+	var remap [metaBins]int
+	n := 0
+	for i, g := range e.blockGroup {
+		if remap[g] == 0 {
+			e.groupHist[n].resetGreen(cacheBits)
+			n++
+			remap[g] = n
+		}
+		id := remap[g] - 1
+		e.blockGroup[i] = id
+		e.groupHist[id].addGreen(&e.blocks[i])
+	}
+	e.groupHist = e.groupHist[:n]
+	return n
 }
 
 func (e *losslessEncoder) metaImage(n int) []uint32 {

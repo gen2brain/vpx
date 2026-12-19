@@ -54,7 +54,6 @@ type wfWorker struct {
 type wfState struct {
 	workers []wfWorker
 	done    []rowProgress
-	rowToks [][]uint16
 	fInfo   []uint8
 	wg      sync.WaitGroup
 }
@@ -71,10 +70,8 @@ func (e *Encoder) prepareWavefront(n int) *wfState {
 
 	if cap(wf.done) < e.mbH {
 		wf.done = make([]rowProgress, e.mbH)
-		wf.rowToks = make([][]uint16, e.mbH)
 	}
 	wf.done = wf.done[:e.mbH]
-	wf.rowToks = wf.rowToks[:e.mbH]
 	for i := range wf.done {
 		wf.done[i].done.Store(0)
 		if wf.done[i].wake == nil {
@@ -104,14 +101,12 @@ func (e *Encoder) encodeRowsWavefront(n int) {
 			e.tokens.count[slot][1] += count[1]
 		}
 	}
-	e.useRowToks = true
 
 	if e.rec.filterType > 0 {
 		for y := range e.mbH {
 			e.rec.filterRow(wf.fInfo[y*e.mbW:(y+1)*e.mbW], y)
 		}
 	}
-	e.rec.frames[e.rec.newIdx].extend(e.mbW, e.mbH)
 }
 
 func (wf *wfState) run(e *Encoder, id int) {
@@ -130,7 +125,7 @@ func (wf *wfState) run(e *Encoder, id int) {
 	for y := id; y < e.mbH; y += len(wf.workers) {
 		w.startRow(y)
 		w.writeLeftCtx = mbCtx{}
-		w.tokens.buf = wf.rowToks[y][:0]
+		w.tokens.beginRow(&e.rowToks[y])
 
 		for x := range e.mbW {
 			// Once the preceding row has published x+1 it no longer
@@ -148,11 +143,10 @@ func (wf *wfState) run(e *Encoder, id int) {
 				go wf.run(e, id+1)
 			}
 		}
-		wf.rowToks[y] = w.tokens.buf
+		w.tokens.endRow()
 	}
 
-	// Inactive workers must not retain old frame or token buffers.
-	w.tokens.buf = nil
+	// Inactive workers must not retain old frame buffers.
 	w.pixels.pic = Picture{}
 	w.pixels.topSamples = nil
 }

@@ -3,6 +3,7 @@ package webp
 import (
 	"bytes"
 	"image"
+	"math"
 	"math/rand"
 	"slices"
 	"testing"
@@ -126,6 +127,81 @@ func TestGreenCacheBits(t *testing.T) {
 		want := e.bestCacheBits(px, refs, false)
 		if got := greenCacheBits(px, refs); got != want {
 			t.Fatalf("pass %d: got %d bits, want %d", pass, got, want)
+		}
+	}
+}
+
+func TestGradientAlphaCompression(t *testing.T) {
+	const width, height = 321, 239
+	var e losslessEncoder
+	for _, tc := range []struct {
+		name  string
+		level func(x, y float64) float64
+		limit int
+	}{
+		{"radial", func(x, y float64) float64 { return 256 - 2*math.Hypot(x, y) }, 4000},
+		{"waves", func(x, y float64) float64 { return 128 + 70*math.Sin(x/12) + 60*math.Cos(y/16) }, 5000},
+		{"interference", func(x, y float64) float64 { return 145 + 45*math.Sin((x+y)/20) + 60*math.Cos(math.Hypot(x, y)/9) }, 16000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pixels := make([]uint32, width*height)
+			want := make([]byte, len(pixels))
+			for i := range pixels {
+				x, y := float64(i%width-width/2), float64(i/width-height/2)
+				want[i] = byte(min(255, max(0, math.Round(tc.level(x, y)))))
+				pixels[i] = argbBlack | uint32(want[i])<<8
+			}
+			chunk := e.encodeAlpha(pixels, width, height, EncodeOptions{Quality: 90, Method: 4})
+			if len(chunk) > tc.limit {
+				t.Fatalf("alpha size %d exceeds %d", len(chunk), tc.limit)
+			}
+			got := make([]byte, len(want))
+			if err := decodeAlpha(new(losslessDecoder), chunk, got, width, width, height, 0); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatal("gradient alpha changed")
+			}
+		})
+	}
+}
+
+func TestAlphaRemapDropsUnusedTrees(t *testing.T) {
+	var e losslessEncoder
+	e.blocks = make([]histogram, 3)
+	e.groupHist = make([]histogram, 3)
+	e.groupCost = make([]float64, 3)
+	e.blockGroup = []int{0, 1, 2}
+	for i := range e.blocks {
+		e.blocks[i].resetGreen(0)
+		e.blocks[i].addRefGreen(literalRef(argbBlack), 1)
+		e.groupHist[i].resetGreen(0)
+		e.groupHist[i].addGreen(&e.blocks[i])
+		e.groupCost[i] = e.groupHist[i].cost(true)
+	}
+	if groups := e.remapAlphaBlocks(3, 0); groups != 1 || !slices.Equal(e.blockGroup, []int{0, 0, 0}) || e.groupHist[0].literal[0] != 3 {
+		t.Fatalf("groups %d, map %v", groups, e.blockGroup)
+	}
+}
+
+func TestGreenHistogramEntropy(t *testing.T) {
+	rng := rand.New(rand.NewSource(308))
+	var acc [256]uint32
+	var sum uint32
+	var shan float64
+	for i := range acc {
+		acc[i] = uint32(rng.Intn(8192))
+		sum += acc[i]
+		shan += shannon(acc[i])
+	}
+	for _, n := range []int{0, 1, 8, 64, 256, 4096} {
+		var h greenHistogram
+		for range n {
+			h.add(byte(rng.Intn(256)))
+		}
+		want := combinedEntropyFast(h.count[:], acc[:], sum, shan)
+		if got := h.entropy(&acc, sum, shan); got != want {
+			t.Fatalf("%d samples: entropy %.12f, want %.12f", n, got, want)
 		}
 	}
 }

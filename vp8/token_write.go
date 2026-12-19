@@ -5,27 +5,71 @@ const (
 	tokSlotBit = 1 << 11
 )
 
+// Keep tokens in reusable 8 KiB pages. Growing one slice for a whole
+// frame repeatedly copies the tokens and keeps old backing arrays live
+// until the next GC. A row owns its pages regardless of the worker.
+const tokenPageSize = 4096
+
+type tokenRow [][]uint16
+
 type tokenBuf struct {
+	row   *tokenRow
 	buf   []uint16
 	count [numSlots][2]uint32
 }
 
 func (t *tokenBuf) reset() {
-	t.buf = t.buf[:0]
 	clear(t.count[:])
+}
+
+func (t *tokenBuf) beginRow(row *tokenRow) {
+	*row = (*row)[:0]
+	t.row = row
+	t.buf = nil
+}
+
+func (t *tokenBuf) sealPage() {
+	if n := len(*t.row); n > 0 {
+		(*t.row)[n-1] = t.buf
+	}
+}
+
+func (t *tokenBuf) nextPage() {
+	t.sealPage()
+	pages := *t.row
+	i := len(pages)
+	if i < cap(pages) {
+		pages = pages[:i+1]
+	} else {
+		pages = append(pages, nil)
+	}
+	if pages[i] == nil {
+		pages[i] = make([]uint16, 0, tokenPageSize)
+	}
+	t.buf = pages[i][:0]
+	*t.row = pages
+}
+
+func (t *tokenBuf) endRow() {
+	t.sealPage()
+	t.row, t.buf = nil, nil
 }
 
 func (t *tokenBuf) slot(idx, bit int) {
 	v := uint16(idx) | uint16(bit)<<11
 
 	t.count[idx][bit]++
-	t.buf = append(t.buf, v)
+	n := len(t.buf)
+	t.buf = t.buf[:n+1]
+	t.buf[n] = v
 }
 
 func (t *tokenBuf) lit(prob uint8, bit int) {
 	v := uint16(numSlots+int(prob)) | uint16(bit)<<11
 
-	t.buf = append(t.buf, v)
+	n := len(t.buf)
+	t.buf = t.buf[:n+1]
+	t.buf[n] = v
 }
 
 var bandFirst = func() [numBands]int {
@@ -102,6 +146,12 @@ func (e *mbEncoder) recordLargeValue(base int, v int32) {
 func (e *mbEncoder) recordCoeffs(ty, ctx, first int, levels []int16, nz int) {
 	t := &e.tokens
 
+	// At most eight tree decisions, eleven category bits and a sign
+	// per coefficient. Reserve once per block, including a possible EOB.
+	if cap(t.buf)-len(t.buf) < 16*20+1 {
+		t.nextPage()
+	}
+
 	for n := first; n < 16; {
 		base := slotIndex(ty, n, ctx)
 
@@ -122,12 +172,9 @@ func (e *mbEncoder) recordCoeffs(ty, ctx, first int, levels []int16, nz int) {
 
 		t.slot(base+1, 1)
 
-		v := int32(levels[n])
-
-		neg := v < 0
-		if neg {
-			v = -v
-		}
+		level := int32(levels[n])
+		sign := level >> 31
+		v := (level ^ sign) - sign
 
 		if v == 1 {
 			t.slot(base+2, 0)
@@ -138,7 +185,7 @@ func (e *mbEncoder) recordCoeffs(ty, ctx, first int, levels []int16, nz int) {
 			ctx = 2
 		}
 
-		t.lit(0x80, b2i(neg))
+		t.lit(0x80, int(-sign))
 		n++
 	}
 }
@@ -189,23 +236,11 @@ func (e *Encoder) updateProbas() {
 }
 
 func (e *Encoder) replayTokens() {
-	if e.useRowToks {
-		for _, row := range e.wf.rowToks[:e.mbH] {
-			e.replaySlice(row)
+	for _, row := range e.rowToks {
+		for _, page := range row {
+			replayTokensFast(&e.tok, page, &e.probaFlat)
 		}
-
-		return
 	}
-
-	e.replaySlice(e.tokens.buf)
-}
-
-func (e *Encoder) replaySlice(buf []uint16) {
-	if len(buf) == 0 {
-		return
-	}
-
-	replayTokensFast(&e.tok, buf, &e.probaFlat)
 }
 
 func replayTokensGo(w *boolEnc, buf []uint16, probaFlat *[2048]uint8) {

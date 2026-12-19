@@ -552,8 +552,12 @@ func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, h
 	lowEffort := o.Method == 0
 	bits := transformBits(o.Method)
 	if greenOnly && o.Method >= 4 {
-		// Small prediction tiles follow the edges of alpha masks.
-		bits = 4
+		// Refine local gradients with 8x8 tiles. Bound mode search
+		// overhead on large planes by switching back to 16x16.
+		bits = 3
+		if width*height > 4096*8*8 {
+			bits = 4
+		}
 	}
 	tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
 

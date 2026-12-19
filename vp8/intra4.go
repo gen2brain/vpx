@@ -8,6 +8,7 @@ import (
 const maxLevelTable = maxLevel + 1
 
 type ctxCosts struct {
+	small  [16]uint16
 	eob    uint16
 	notEob uint16
 	zero   uint16
@@ -83,6 +84,17 @@ func (t *levelCostTables) build(p *proba) {
 					bit1 := k >> 1
 					dst.lvl[6+k] = uint16(catBase + probCost(pr[8], bit1) + probCost(pr[9+bit1], k&1))
 				}
+
+				// After a zero, the next symbol has no end-of-block bit.
+				// Include it in the other contexts for the common levels.
+				extra := uint16(0)
+				if c != 0 {
+					extra = dst.notEob
+				}
+				dst.small[0] = extra + dst.zero
+				for v := 1; v < len(dst.small); v++ {
+					dst.small[v] = extra + dst.lvl[levelCat[v]] + levelTailCost[v]
+				}
 			}
 		}
 
@@ -98,32 +110,28 @@ func coeffCostFast(bands *[17]*[numCtx]ctxCosts, ctx, first int, levels []int16,
 		return int(c.eob)
 	}
 
+	// The first symbol always carries an end-of-block decision, even
+	// when neither neighboring block has nonzero coefficients.
 	cost := 0
-	for n := first; n < nz; {
-		cost += int(c.notEob)
-
-		for levels[n] == 0 {
-			cost += int(c.zero)
-			n++
-			c = &bands[n][0]
-		}
-
-		v := int(levels[n])
-		if v < 0 {
-			v = -v
-		}
-
-		if v == 1 {
-			cost += int(c.lvl[0])
-			n++
-			c = &bands[n][1]
-		} else {
-			cost += int(c.lvl[levelCat[v]]) + int(levelTailCost[v])
-			n++
-			c = &bands[n][2]
-		}
+	if ctx == 0 {
+		cost = int(c.notEob)
 	}
-
+	for n := first; n < nz; n++ {
+		// Level signs are unpredictable. Take the magnitude without a branch.
+		level := levels[n]
+		sign := level >> 15
+		v := int(uint16((level ^ sign) - sign))
+		if v < len(c.small) {
+			cost += int(c.small[v])
+		} else {
+			if ctx != 0 {
+				cost += int(c.notEob)
+			}
+			cost += int(c.lvl[levelCat[v]]) + int(levelTailCost[v])
+		}
+		ctx = min(v, 2)
+		c = &bands[n+1][ctx]
+	}
 	if nz < 16 {
 		cost += int(c.eob)
 	}

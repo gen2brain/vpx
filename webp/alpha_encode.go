@@ -1,9 +1,11 @@
 package webp
 
+import "math"
+
 // Compare the entropy of alpha levels and their residuals. Flat interiors
 // compress as copies in either representation, so only count transitions.
-func alphaPrediction(px []uint32, width int) (predict bool, filter int, sparse bool) {
-	var plain, horizontal, vertical [256]uint32
+func (e *losslessEncoder) alphaPrediction(px []uint32, width int) (predict bool, filter int, sparse bool) {
+	var plain, horizontal, vertical, grad [256]uint32
 	transitions := 0
 	for i := width + 1; i < len(px); i++ {
 		v, l, t := px[i], px[i-1], px[i-width]
@@ -14,11 +16,18 @@ func alphaPrediction(px []uint32, width int) (predict bool, filter int, sparse b
 		plain[byte(v>>8)]++
 		horizontal[byte((v-l)>>8)]++
 		vertical[byte((v-t)>>8)]++
+		g := gradient(int(byte(l>>8)), int(byte(t>>8)), int(byte(px[i-width-1]>>8)))
+		grad[byte(v>>8)-byte(g)]++
 	}
 	h, v := entropy(horizontal[:]), entropy(vertical[:])
+	// Avoid a filter search for strongly directional ramps with a
+	// constant first difference. Otherwise probe dense, smooth gradients.
+	directional := min(h, v) == 0 && max(h, v) >= 2*float64(transitions)
 	switch {
 	case min(h, v) >= entropy(plain[:]):
 		return false, filterNone, transitions < len(px)/8
+	case transitions > len(px)/3 && !directional && entropy(grad[:]) < 3*float64(transitions):
+		return true, e.gradientFilter(px, width), false
 	case h < 0.95*v:
 		return true, filterHorizontal, false
 	case v < 0.95*h:
@@ -26,6 +35,28 @@ func alphaPrediction(px []uint32, width int) (predict bool, filter int, sparse b
 	default:
 		return true, filterNone, false
 	}
+}
+
+// Smooth gradients have low-entropy residuals in several directions.
+// Compare short LZ77 parses on a central strip to account for repeated
+// runs and scanlines, without compressing the entire plane three times.
+func (e *losslessEncoder) gradientFilter(px []uint32, width int) int {
+	height := len(px) / width
+	rows := min(height, max(4, 8192/width))
+	start := (height - rows) / 2 * width
+	sample := px[start : start+rows*width]
+	e.packed = grow(e.packed, len(px))
+	buf := e.packed[:len(sample)]
+	best, bestCost := filterHorizontal, math.MaxInt
+	for f := filterHorizontal; f <= filterGradient; f++ {
+		filterAlpha(buf, sample, width, f)
+		e.chain.fill(buf, width, 50, false)
+		e.refs = backwardRefsLz77(buf, &e.chain, e.refs)
+		if cost := e.refsCost(e.refs, width); cost < bestCost {
+			best, bestCost = f, cost
+		}
+	}
+	return best
 }
 
 // The first row always predicts from the left, the first column from above.
@@ -36,6 +67,13 @@ func filterAlpha(dst, src []uint32, width, filter int) {
 	}
 	for y := width; y < len(src); y += width {
 		dst[y] = argbBlack | (src[y]-src[y-width])&0xff00
+		if filter == filterGradient {
+			for i := y + 1; i < y+width; i++ {
+				g := gradient(int(byte(src[i-1]>>8)), int(byte(src[i-width]>>8)), int(byte(src[i-width-1]>>8)))
+				dst[i] = argbBlack | uint32(byte(src[i]>>8)-byte(g))<<8
+			}
+			continue
+		}
 		step := 1
 		if filter == filterVertical {
 			step = width
@@ -52,6 +90,11 @@ func (e *losslessEncoder) writeAlpha(w *lbitWriter, argb []uint32, width, height
 		e.packed = grow(e.packed, len(argb))
 		if filter == filterNone {
 			copy(e.packed, argb)
+			// Local predictors decorrelate the tiles. Limit the search
+			// for repeated residuals to nearby rows at default effort.
+			if o.Method == 4 {
+				o.Quality = 16
+			}
 			e.encodePredictor(w, e.packed, width, height, o, true)
 		} else {
 			filterAlpha(e.packed, argb, width, filter)
@@ -89,7 +132,7 @@ func (e *losslessEncoder) encodeAlpha(argb []uint32, width, height int, o Encode
 	} else {
 		predict, filter, sparse := false, filterNone, false
 		if o.Method >= 4 {
-			predict, filter, sparse = alphaPrediction(argb, width)
+			predict, filter, sparse = e.alphaPrediction(argb, width)
 		}
 		e.method = o.Method
 		e.palettized = false

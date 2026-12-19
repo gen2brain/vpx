@@ -112,7 +112,8 @@ type encoder struct {
 	lossless  losslessEncoder
 	lossy     vp8.Encoder
 	argb      []uint32
-	yuv       *image.YCbCr
+	yuv       image.YCbCr
+	planes    []byte
 	alphaDone chan []byte
 
 	pic    vp8.Picture
@@ -149,8 +150,18 @@ func putEncoder(e *encoder) {
 }
 
 func (e *encoder) picture(width, height int) *vp8.Picture {
-	if e.yuv == nil || e.yuv.Rect.Dx() != width || e.yuv.Rect.Dy() != height {
-		e.yuv = image.NewYCbCr(image.Rect(0, 0, width, height), image.YCbCrSubsampleRatio420)
+	// Repartition the same backing store when a batch changes dimensions.
+	ySize := width * height
+	cw := (width + 1) / 2
+	cSize := cw * ((height + 1) / 2)
+	e.planes = grow(e.planes, ySize+2*cSize)
+	e.yuv = image.YCbCr{
+		Y:       e.planes[:ySize:ySize],
+		Cb:      e.planes[ySize : ySize+cSize : ySize+cSize],
+		Cr:      e.planes[ySize+cSize:],
+		YStride: width, CStride: cw,
+		SubsampleRatio: image.YCbCrSubsampleRatio420,
+		Rect:           image.Rect(0, 0, width, height),
 	}
 
 	e.pic = vp8.Picture{
@@ -192,7 +203,7 @@ func (e *encoder) yuvPlanes(m image.Image) (*vp8.Picture, []byte, int) {
 
 	if alpha == nil {
 		pic := e.picture(b.Dx(), b.Dy())
-		jpegToYUV(src, e.yuv)
+		jpegToYUV(src, &e.yuv)
 		return pic, nil, 0
 	}
 
@@ -329,12 +340,14 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 
 	switch {
 	case pic == nil:
-		px := e.toARGB(m)
 		pic = e.picture(width, height)
-		downsampleARGB(px, e.yuv)
-		transparent = alphaFromARGB(px)
-		if transparent && !o.Exact {
-			cleanupTransparent(e.yuv, px)
+		if !e.downsampleOpaque(m) {
+			px := e.toARGB(m)
+			downsampleARGB(px, &e.yuv)
+			transparent = alphaFromARGB(px)
+			if transparent && !o.Exact {
+				cleanupTransparent(&e.yuv, px)
+			}
 		}
 	case alpha != nil:
 		transparent = e.alphaFromPlane(alpha, stride, width, height)
@@ -349,7 +362,7 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 		go runAlphaEncode(e, width, height, o)
 	}
 
-	data, err := e.lossy.Encode(pic, vp8.EncodeOptions{
+	data, err := e.lossy.EncodeStill(pic, vp8.EncodeOptions{
 		Quality: o.Quality,
 		Method:  o.Method,
 		Threads: workers,

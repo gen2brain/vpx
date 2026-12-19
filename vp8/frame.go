@@ -236,7 +236,9 @@ func (d *mbPixels) finishPixels(m *mbData, mbX, mbY int, intra4Ready bool) {
 		copy(top.v[:], b[vOff+7*bps:vOff+7*bps+8])
 	}
 
-	d.emit(mbX, mbY)
+	if d.pic.Y != nil {
+		d.emit(mbX, mbY)
+	}
 }
 
 func (d *mbPixels) fillTopRight(mbX, mbY int) {

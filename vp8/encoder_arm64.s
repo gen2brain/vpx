@@ -19,18 +19,31 @@ TEXT ·sseNEON(SB), NOSPLIT, $0-32
 	CMP $8, R2
 	BEQ loop8
 
-loop4:
-	VLD1  (R0), V1.S[0]
-	VLD1  (R1), V2.S[0]
+	// Four 4-byte rows. Scalar vector loads avoid the read-modify-write
+	// dependency of loading each pixel row into a single lane.
+	FMOVS 0(R0), F1
+	FMOVS 32(R0), F2
+	FMOVS 64(R0), F3
+	FMOVS 96(R0), F4
+	FMOVS 0(R1), F5
+	FMOVS 32(R1), F6
+	FMOVS 64(R1), F7
+	FMOVS 96(R1), F8
+	VZIP1 V2.S2, V1.S2, V1.S2
+	VZIP1 V4.S2, V3.S2, V3.S2
+	VZIP1 V6.S2, V5.S2, V5.S2
+	VZIP1 V8.S2, V7.S2, V7.S2
 	VUXTL V1.B8, V1.H8
-	VUXTL V2.B8, V2.H8
-	VSUB  V2.H8, V1.H8, V3.H8
+	VUXTL V3.B8, V3.H8
+	VUXTL V5.B8, V5.H8
+	VUXTL V7.B8, V7.H8
+	VSUB V5.H8, V1.H8, V1.H8
+	VSUB V7.H8, V3.H8, V3.H8
+	SMLALS(1, 1, 0)
+	SMLALS2(1, 1, 0)
 	SMLALS(3, 3, 0)
-	ADD   $32, R0
-	ADD   $32, R1
-	SUB   $1, R3
-	CBNZ  R3, loop4
-	B     done
+	SMLALS2(3, 3, 0)
+	B done
 
 loop8:
 	VLD1  (R0), [V1.D1]
@@ -91,21 +104,14 @@ TEXT ·fTransformNEON(SB), NOSPLIT, $0-24
 	MOVD ref+8(FP), R1
 	MOVD out+16(FP), R2
 
-	VLD1 (R0), V0.S[0]
-	ADD  $32, R0, R3
-	VLD1 (R3), V1.S[0]
-	ADD  $64, R0, R3
-	VLD1 (R3), V2.S[0]
-	ADD  $96, R0, R3
-	VLD1 (R3), V3.S[0]
-
-	VLD1 (R1), V4.S[0]
-	ADD  $32, R1, R3
-	VLD1 (R3), V5.S[0]
-	ADD  $64, R1, R3
-	VLD1 (R3), V6.S[0]
-	ADD  $96, R1, R3
-	VLD1 (R3), V7.S[0]
+	FMOVS 0(R0), F0
+	FMOVS 32(R0), F1
+	FMOVS 64(R0), F2
+	FMOVS 96(R0), F3
+	FMOVS 0(R1), F4
+	FMOVS 32(R1), F5
+	FMOVS 64(R1), F6
+	FMOVS 96(R1), F7
 
 	VUXTL V0.B8, V0.H8
 	VUXTL V1.B8, V1.H8
@@ -198,13 +204,9 @@ TEXT ·fTransformNEON(SB), NOSPLIT, $0-24
 	SSHRS(16, 24, 24)
 	XTNH(24, 3)
 
-	VST1 [V0.D1], (R2)
-	ADD  $8, R2, R3
-	VST1 [V1.D1], (R3)
-	ADD  $16, R2, R3
-	VST1 [V2.D1], (R3)
-	ADD  $24, R2, R3
-	VST1 [V3.D1], (R3)
+	VZIP1 V1.D2, V0.D2, V0.D2
+	VZIP1 V3.D2, V2.D2, V1.D2
+	VST1 [V0.H8, V1.H8], (R2)
 	RET
 
 #define UMULLS(m, n, d)  WORD $(0x2E60C000 | ((m) << 16) | ((n) << 5) | (d))
