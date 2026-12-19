@@ -7,6 +7,28 @@ func blockActivity(p *Picture, x0, y0 int) int {
 	const halfContrast = 14 // Standard deviation giving half the maximum score.
 	w, h := min(16, p.Width-x0), min(16, p.Height-y0)
 	total := 0
+	yPlane := p.Y
+	stride := p.YStride
+
+	if w == 16 && h == 16 {
+		for y := 0; y < 16; y += 8 {
+			for x := 0; x < 16; x += 8 {
+				sum, squares := 0, 0
+				off := (y0+y)*stride + x0 + x
+				for range 8 {
+					row := yPlane[off : off+8 : off+8]
+					v0, v1, v2, v3 := int(row[0]), int(row[1]), int(row[2]), int(row[3])
+					v4, v5, v6, v7 := int(row[4]), int(row[5]), int(row[6]), int(row[7])
+					sum += v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7
+					squares += v0*v0 + v1*v1 + v2*v2 + v3*v3 + v4*v4 + v5*v5 + v6*v6 + v7*v7
+					off += stride
+				}
+				variance := (squares*64 - sum*sum) >> 12
+				total += 64 * variance * 255 / (variance + halfContrast*halfContrast)
+			}
+		}
+		return total >> 8
+	}
 
 	for y := 0; y < h; y += 8 {
 		for x := 0; x < w; x += 8 {
@@ -14,10 +36,11 @@ func blockActivity(p *Picture, x0, y0 int) int {
 			sum, squares := 0, 0
 
 			for j := range dy {
-				start := (y0+y+j)*p.YStride + x0 + x
-				for _, v := range p.Y[start : start+dx] {
-					sum += int(v)
-					squares += int(v) * int(v)
+				start := (y0+y+j)*stride + x0 + x
+				for _, v := range yPlane[start : start+dx] {
+					iv := int(v)
+					sum += iv
+					squares += iv * iv
 				}
 			}
 

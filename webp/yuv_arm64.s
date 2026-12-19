@@ -132,3 +132,77 @@ loop:
 	CBNZ R5, loop
 
 	RET
+
+#define UMULL_S(m, n, d)  WORD $(0x2E60C000 | ((m) << 16) | ((n) << 5) | (d))
+#define UMULL2_S(m, n, d) WORD $(0x6E60C000 | ((m) << 16) | ((n) << 5) | (d))
+#define UMLAL_S(m, n, d)  WORD $(0x2E608000 | ((m) << 16) | ((n) << 5) | (d))
+#define UMLAL2_S(m, n, d) WORD $(0x6E608000 | ((m) << 16) | ((n) << 5) | (d))
+
+// func argbRowToYNEON(src *uint32, y *byte, n int)
+TEXT ·argbRowToYNEON(SB), NOSPLIT, $0-24
+	MOVD src+0(FP), R0
+	MOVD y+8(FP), R1
+	MOVD n+16(FP), R2
+
+	MOVD $16839, R3
+	VDUP R3, V24.H8
+	MOVD $33059, R3
+	VDUP R3, V25.H8
+	MOVD $6420, R3
+	VDUP R3, V26.H8
+	MOVD $0x108000, R3  // (16 << 16) + (1 << 15)
+	VDUP R3, V27.S4
+
+	CMP $8, R2
+	BLT tail
+
+loop8:
+	// Little-endian ARGB uint32 in memory is B, G, R, A
+	VLD4.P 32(R0), [V0.B8, V1.B8, V2.B8, V3.B8]
+	VUXTL  V0.B8, V4.H8   // B (8 x uint16)
+	VUXTL  V1.B8, V5.H8   // G (8 x uint16)
+	VUXTL  V2.B8, V6.H8   // R (8 x uint16)
+
+	VMOV   V27.B16, V8.B16
+	VMOV   V27.B16, V9.B16
+	UMLAL_S(24, 6, 8)     // lo += 16839*R
+	UMLAL2_S(24, 6, 9)    // hi += 16839*R
+	UMLAL_S(25, 5, 8)     // lo += 33059*G
+	UMLAL2_S(25, 5, 9)    // hi += 33059*G
+	UMLAL_S(26, 4, 8)     // lo += 6420*B
+	UMLAL2_S(26, 4, 9)    // hi += 6420*B
+
+	VUSHR $16, V8.S4, V8.S4
+	VUSHR $16, V9.S4, V9.S4
+	VUZP1 V9.H8, V8.H8, V10.H8
+	VUZP1 V10.B16, V10.B16, V10.B16
+	VST1.P [V10.B8], 8(R1)
+
+	SUB $8, R2
+	CMP $8, R2
+	BGE loop8
+
+tail:
+	CBZ R2, done
+
+one:
+	MOVWU.P 4(R0), R3
+	AND     $0xff, R3, R4       // B
+	LSR     $8, R3, R5
+	AND     $0xff, R5, R5       // G
+	LSR     $16, R3, R6
+	AND     $0xff, R6, R6       // R
+	MOVD    $16839, R7
+	MUL     R7, R6, R6
+	MOVD    $33059, R7
+	MADD    R7, R6, R5, R6
+	MOVD    $6420, R7
+	MADD    R7, R6, R4, R6
+	ADD     $0x108000, R6, R6
+	LSR     $16, R6, R6
+	MOVB.P  R6, 1(R1)
+	SUB     $1, R2
+	CBNZ    R2, one
+
+done:
+	RET

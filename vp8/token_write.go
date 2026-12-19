@@ -2,9 +2,7 @@ package vp8
 
 const (
 	numSlots   = numBlockTypes * numBands * numCtx * numProbas
-	tokLiteral = 1 << 15
 	tokSlotBit = 1 << 11
-	tokLitBit  = 1 << 8
 )
 
 type tokenBuf struct {
@@ -18,20 +16,14 @@ func (t *tokenBuf) reset() {
 }
 
 func (t *tokenBuf) slot(idx, bit int) {
-	v := uint16(idx)
-	if bit != 0 {
-		v |= tokSlotBit
-	}
+	v := uint16(idx) | uint16(bit)<<11
 
 	t.count[idx][bit]++
 	t.buf = append(t.buf, v)
 }
 
 func (t *tokenBuf) lit(prob uint8, bit int) {
-	v := uint16(prob) | tokLiteral
-	if bit != 0 {
-		v |= tokLitBit
-	}
+	v := uint16(numSlots+int(prob)) | uint16(bit)<<11
 
 	t.buf = append(t.buf, v)
 }
@@ -50,7 +42,7 @@ func slotIndex(ty, n, ctx int) int {
 	return ((ty*numBands+int(coeffBands[n]))*numCtx + ctx) * numProbas
 }
 
-func (e *Encoder) recordLargeValue(base int, v int32) {
+func (e *mbEncoder) recordLargeValue(base int, v int32) {
 	t := &e.tokens
 
 	if v < 5 {
@@ -107,7 +99,7 @@ func (e *Encoder) recordLargeValue(base int, v int32) {
 	}
 }
 
-func (e *Encoder) recordCoeffs(ty, ctx, first int, levels []int16, nz int) {
+func (e *mbEncoder) recordCoeffs(ty, ctx, first int, levels []int16, nz int) {
 	t := &e.tokens
 
 	for n := first; n < 16; {
@@ -190,18 +182,61 @@ func (e *Encoder) updateProbas() {
 
 		e.probaFlat[i] = e.proba.bands[ty][b][c][p]
 	}
+
+	for p := range 256 {
+		e.probaFlat[numSlots+p] = uint8(p)
+	}
 }
 
 func (e *Encoder) replayTokens() {
-	w := &e.tok
-
-	for _, tk := range e.tokens.buf {
-		if tk&tokLiteral != 0 {
-			w.put(int(tk>>8)&1, uint8(tk))
-		} else {
-			w.put(int(tk>>11)&1, e.probaFlat[tk&(tokSlotBit-1)])
+	if e.useRowToks {
+		for _, row := range e.wf.rowToks[:e.mbH] {
+			e.replaySlice(row)
 		}
 
-		w.flushIf()
+		return
 	}
+
+	e.replaySlice(e.tokens.buf)
+}
+
+func (e *Encoder) replaySlice(buf []uint16) {
+	if len(buf) == 0 {
+		return
+	}
+
+	replayTokensFast(&e.tok, buf, &e.probaFlat)
+}
+
+func replayTokensGo(w *boolEnc, buf []uint16, probaFlat *[2048]uint8) {
+	value := w.value
+	rng := w.rng
+	nbBits := w.nbBits
+
+	for _, tk := range buf {
+		prob := uint32(probaFlat[tk&(tokSlotBit-1)])
+		bit := uint32(tk >> 11)
+
+		split := rng * prob >> 8
+		mask := -bit
+		value += uint64((split + 1) & mask)
+		r := split ^ (mask & (split ^ (rng - split - 1)))
+
+		shift := int(encShift[r])
+		nbBits += shift
+		value <<= uint(shift)
+		rng = uint32(encNorm[r])
+
+		if nbBits > 32 {
+			w.value = value
+			w.nbBits = nbBits
+			w.flush()
+			value = w.value
+			nbBits = w.nbBits
+		}
+	}
+
+	w.value = value
+	w.rng = rng
+	w.nbBits = nbBits
 }

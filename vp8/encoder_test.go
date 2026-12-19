@@ -216,6 +216,7 @@ func TestLevelCostMatchesCoeffCost(t *testing.T) {
 	var e Encoder
 
 	e.proba.reset()
+	e.costs.build(&e.proba)
 
 	for range 20000 {
 		var levels [16]int16
@@ -249,6 +250,9 @@ func TestLevelCostMatchesCoeffCost(t *testing.T) {
 
 		bands := &e.proba.bandsPtr[ty]
 		want := coeffCost(bands, ctx0, first, levels[:], nz)
+		if fast := coeffCostFast(&e.costs.ptr[ty], ctx0, first, levels[:], nz); fast != want {
+			t.Fatalf("cached coefficient cost %d, want %d", fast, want)
+		}
 
 		got := 0
 		ctx := ctx0
@@ -391,11 +395,11 @@ func TestModeSearchLumaContext(t *testing.T) {
 	rng := rand.New(rand.NewPCG(13, 37))
 
 	for y := range e.mbH {
-		e.rec.initScanline()
-		e.ctx[0] = mbCtx{}
+		e.startRow(y)
+		e.writeLeftCtx = mbCtx{}
 		for x := range e.mbW {
 			e.loadLumaContext(x)
-			top, left := e.ctx[x+1], e.ctx[0]
+			top, left := e.ctx[x], e.writeLeftCtx
 			if e.dcNZ != int(top.nzDC+left.nzDC) {
 				t.Fatalf("block %d,%d: Y2 context mismatch", x, y)
 			}

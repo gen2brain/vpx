@@ -145,7 +145,277 @@ func predictorAt(px []uint32, width, x, y, mode int) uint32 {
 	return predict(mode, px[i+x-1], px[top-1], px[top], px[right])
 }
 
-func bestPredictor(px []uint32, width, height, bits, tx, ty int, modes []uint32, tilesPerRow int, acc *histoARGB) int {
+func combinedEntropyFast(x, y []uint32, ySum uint32, yShan float64) float64 {
+	var sumX uint32
+	delta := 0.0
+	y = y[:len(x)]
+
+	for i, xi := range x {
+		if xi == 0 {
+			continue
+		}
+
+		yi := y[i]
+		sumX += xi
+		delta += shannon(yi) - shannon(xi) - shannon(xi+yi)
+	}
+
+	return delta - yShan + shannon(sumX) + shannon(sumX+ySum)
+}
+
+func (h *histoARGB) costFast(acc *histoARGB, accSum *[4]uint32, accShan *[4]float64) float64 {
+	total := 0.0
+
+	for i := range 4 {
+		seg := h[i*256 : i*256+256]
+		total += predictionBias(seg)
+		total += combinedEntropyFast(seg, acc[i*256:i*256+256], accSum[i], accShan[i])
+	}
+
+	return total
+}
+
+func (h *histoARGB) addToFast(acc *histoARGB, accSum *[4]uint32, accShan *[4]float64) {
+	for c := range 4 {
+		base := c * 256
+		hs := h[base : base+256]
+		as := acc[base : base+256]
+		s := accSum[c]
+		sh := accShan[c]
+		for i, v := range hs {
+			if v == 0 {
+				continue
+			}
+			old := as[i]
+			nv := old + v
+			as[i] = nv
+			s += v
+			sh += shannon(nv) - shannon(old)
+		}
+		accSum[c] = s
+		accShan[c] = sh
+	}
+}
+
+func predictGreen(mode, l, tl, t, tr int) int {
+	switch mode {
+	case 0:
+		return 0
+	case 1:
+		return l
+	case 2:
+		return t
+	case 3:
+		return tr
+	case 4:
+		return tl
+	case 5:
+		return ((l+tr)>>1 + t) >> 1
+	case 6:
+		return (l + tl) >> 1
+	case 7:
+		return (l + t) >> 1
+	case 8:
+		return (tl + t) >> 1
+	case 9:
+		return (t + tr) >> 1
+	case 10:
+		return ((l+tl)>>1 + (t+tr)>>1) >> 1
+	case 11:
+		if absDiff(l-tl)-absDiff(t-tl) <= 0 {
+			return t
+		}
+		return l
+	case 12:
+		return int(clip255(uint32(l + t - tl)))
+	default:
+		ave := (l + t) >> 1
+		return int(clip255(uint32(ave + (ave-tl)/2)))
+	}
+}
+
+func bestPredictorGreen(px []uint32, width, height, bits, tx, ty int, modes []uint32, tilesPerRow int, acc *[256]uint32, accSum *uint32, accShan *float64) int {
+	x0, y0 := tx<<bits, ty<<bits
+	x1, y1 := min(x0+1<<bits, width), min(y0+1<<bits, height)
+
+	leftMode, aboveMode := 0xff, 0xff
+	if tx > 0 {
+		leftMode = int(modes[ty*tilesPerRow+tx-1] >> 8 & 0xff)
+	}
+	if ty > 0 {
+		aboveMode = int(modes[(ty-1)*tilesPerRow+tx] >> 8 & 0xff)
+	}
+
+	var best [256]uint32
+	bestCost := math.Inf(1)
+	bestMode := 0
+
+	innerX0 := max(x0, 1)
+	innerX1 := min(x1, width-1)
+	innerY0 := max(y0, 1)
+
+	for mode := range numPredModes {
+		var h [256]uint32
+
+		// Top boundary row (y == 0)
+		if y0 == 0 {
+			for x := x0; x < x1; x++ {
+				cur := int(px[x] >> 8 & 0xff)
+				pred := 0
+				if x > 0 {
+					pred = int(px[x-1] >> 8 & 0xff)
+				}
+				h[uint8(cur-pred)]++
+			}
+		}
+
+		// Remaining rows (y >= 1)
+		for y := innerY0; y < y1; y++ {
+			row := px[y*width:]
+			up := px[(y-1)*width:]
+
+			if x0 == 0 {
+				h[uint8(int(row[0]>>8&0xff)-int(up[0]>>8&0xff))]++
+			}
+
+			// Interior pixels: switch hoisted outside x loop!
+			if innerX0 < innerX1 {
+				switch mode {
+				case 0:
+					for x := innerX0; x < innerX1; x++ {
+						h[uint8(row[x]>>8)]++
+					}
+				case 1:
+					for x := innerX0; x < innerX1; x++ {
+						h[uint8((row[x]-row[x-1])>>8)]++
+					}
+				case 2:
+					for x := innerX0; x < innerX1; x++ {
+						h[uint8((row[x]-up[x])>>8)]++
+					}
+				case 3:
+					for x := innerX0; x < innerX1; x++ {
+						h[uint8((row[x]-up[x+1])>>8)]++
+					}
+				case 4:
+					for x := innerX0; x < innerX1; x++ {
+						h[uint8((row[x]-up[x-1])>>8)]++
+					}
+				case 5:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						tr := int(up[x+1] >> 8 & 0xff)
+						h[uint8(int(row[x]>>8&0xff)-(((l+tr)>>1+t)>>1))]++
+					}
+				case 6:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						tl := int(up[x-1] >> 8 & 0xff)
+						h[uint8(int(row[x]>>8&0xff)-((l+tl)>>1))]++
+					}
+				case 7:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						h[uint8(int(row[x]>>8&0xff)-((l+t)>>1))]++
+					}
+				case 8:
+					for x := innerX0; x < innerX1; x++ {
+						tl := int(up[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						h[uint8(int(row[x]>>8&0xff)-((tl+t)>>1))]++
+					}
+				case 9:
+					for x := innerX0; x < innerX1; x++ {
+						t := int(up[x] >> 8 & 0xff)
+						tr := int(up[x+1] >> 8 & 0xff)
+						h[uint8(int(row[x]>>8&0xff)-((t+tr)>>1))]++
+					}
+				case 10:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						tl := int(up[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						tr := int(up[x+1] >> 8 & 0xff)
+						h[uint8(int(row[x]>>8&0xff)-(((l+tl)>>1+(t+tr)>>1)>>1))]++
+					}
+				case 11:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						tl := int(up[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						pred := l
+						if absDiff(l-tl)-absDiff(t-tl) <= 0 {
+							pred = t
+						}
+						h[uint8(int(row[x]>>8&0xff)-pred)]++
+					}
+				case 12:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						tl := int(up[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						pred := int(clip255(uint32(l + t - tl)))
+						h[uint8(int(row[x]>>8&0xff)-pred)]++
+					}
+				case 13:
+					for x := innerX0; x < innerX1; x++ {
+						l := int(row[x-1] >> 8 & 0xff)
+						tl := int(up[x-1] >> 8 & 0xff)
+						t := int(up[x] >> 8 & 0xff)
+						ave := (l + t) >> 1
+						pred := int(clip255(uint32(ave + (ave-tl)/2)))
+						h[uint8(int(row[x]>>8&0xff)-pred)]++
+					}
+				}
+			}
+
+			// Right boundary pixel (x == width - 1, if width > 1 and x1 == width)
+			if x1 == width && width > 1 {
+				x := width - 1
+				l := int(row[x-1] >> 8 & 0xff)
+				tl := int(up[x-1] >> 8 & 0xff)
+				t := int(up[x] >> 8 & 0xff)
+				tr := int(row[0] >> 8 & 0xff)
+				h[uint8(int(row[x]>>8&0xff)-predictGreen(mode, l, tl, t, tr))]++
+			}
+		}
+
+		cost := predictionBias(h[:]) + combinedEntropyFast(h[:], acc[:], *accSum, *accShan)
+		if mode == leftMode {
+			cost -= predictorBias
+		}
+		if mode == aboveMode {
+			cost -= predictorBias
+		}
+
+		if cost < bestCost {
+			bestCost = cost
+			bestMode = mode
+			best = h
+		}
+	}
+
+	s := *accSum
+	sh := *accShan
+	for i, v := range best {
+		if v == 0 {
+			continue
+		}
+		old := acc[i]
+		nv := old + v
+		acc[i] = nv
+		s += v
+		sh += shannon(nv) - shannon(old)
+	}
+	*accSum = s
+	*accShan = sh
+
+	return bestMode
+}
+
+func bestPredictor(px []uint32, width, height, bits, tx, ty int, modes []uint32, tilesPerRow int, acc *histoARGB, accSum *[4]uint32, accShan *[4]float64) int {
 	x0, y0 := tx<<bits, ty<<bits
 	x1, y1 := min(x0+1<<bits, width), min(y0+1<<bits, height)
 
@@ -164,16 +434,95 @@ func bestPredictor(px []uint32, width, height, bits, tx, ty int, modes []uint32,
 	bestCost := math.Inf(1)
 	bestMode := 0
 
+	innerX0 := max(x0, 1)
+	innerX1 := min(x1, width-1)
+	innerY0 := max(y0, 1)
+
 	for mode := range numPredModes {
 		var h histoARGB
 
-		for y := y0; y < y1; y++ {
+		if y0 == 0 {
 			for x := x0; x < x1; x++ {
-				h.add(subPixels(px[y*width+x], predictorAt(px, width, x, y, mode)))
+				h.add(subPixels(px[x], predictorAt(px, width, x, 0, mode)))
 			}
 		}
 
-		cost := h.cost(acc)
+		for y := innerY0; y < y1; y++ {
+			row := px[y*width:]
+			up := px[(y-1)*width:]
+
+			if x0 == 0 {
+				h.add(subPixels(row[0], up[0]))
+			}
+
+			if innerX0 < innerX1 {
+				switch mode {
+				case 0:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], argbBlack))
+					}
+				case 1:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], row[x-1]))
+					}
+				case 2:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], up[x]))
+					}
+				case 3:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], up[x+1]))
+					}
+				case 4:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], up[x-1]))
+					}
+				case 5:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], average3(row[x-1], up[x], up[x+1])))
+					}
+				case 6:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], average2(row[x-1], up[x-1])))
+					}
+				case 7:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], average2(row[x-1], up[x])))
+					}
+				case 8:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], average2(up[x-1], up[x])))
+					}
+				case 9:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], average2(up[x], up[x+1])))
+					}
+				case 10:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], average4(row[x-1], up[x-1], up[x], up[x+1])))
+					}
+				case 11:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], selectPredictor(up[x], row[x-1], up[x-1])))
+					}
+				case 12:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], clampedAddSubtractFull(row[x-1], up[x], up[x-1])))
+					}
+				case 13:
+					for x := innerX0; x < innerX1; x++ {
+						h.add(subPixels(row[x], clampedAddSubtractHalf(row[x-1], up[x], up[x-1])))
+					}
+				}
+			}
+
+			if x1 == width && width > 1 {
+				x := width - 1
+				h.add(subPixels(row[x], predict(mode, row[x-1], up[x-1], up[x], row[0])))
+			}
+		}
+
+		cost := h.costFast(acc, accSum, accShan)
 
 		if mode == left {
 			cost -= predictorBias
@@ -190,12 +539,16 @@ func bestPredictor(px []uint32, width, height, bits, tx, ty int, modes []uint32,
 		}
 	}
 
-	best.addTo(acc)
+	best.addToFast(acc, accSum, accShan)
 
 	return bestMode
 }
 
 func residualImage(px []uint32, width, height, bits int, lowEffort, exact bool, modes []uint32, rows []uint32) {
+	residualImageMode(px, width, height, bits, lowEffort, exact, false, modes, rows)
+}
+
+func residualImageMode(px []uint32, width, height, bits int, lowEffort, exact, greenOnly bool, modes []uint32, rows []uint32) {
 	tilesPerRow := subSampleSize(width, bits)
 	tilesPerCol := subSampleSize(height, bits)
 
@@ -203,12 +556,25 @@ func residualImage(px []uint32, width, height, bits int, lowEffort, exact bool, 
 		for i := range modes {
 			modes[i] = argbBlack | lowEffortPred<<8
 		}
-	} else {
-		var acc histoARGB
+	} else if greenOnly {
+		var acc [256]uint32
+		var accSum uint32
+		var accShan float64
 
 		for ty := range tilesPerCol {
 			for tx := range tilesPerRow {
-				mode := bestPredictor(px, width, height, bits, tx, ty, modes, tilesPerRow, &acc)
+				mode := bestPredictorGreen(px, width, height, bits, tx, ty, modes, tilesPerRow, &acc, &accSum, &accShan)
+				modes[ty*tilesPerRow+tx] = argbBlack | uint32(mode)<<8
+			}
+		}
+	} else {
+		var acc histoARGB
+		var accSum [4]uint32
+		var accShan [4]float64
+
+		for ty := range tilesPerCol {
+			for tx := range tilesPerRow {
+				mode := bestPredictor(px, width, height, bits, tx, ty, modes, tilesPerRow, &acc, &accSum, &accShan)
 				modes[ty*tilesPerRow+tx] = argbBlack | uint32(mode)<<8
 			}
 		}

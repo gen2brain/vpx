@@ -65,6 +65,7 @@ func (p *proba) reset() {
 // Decoder decodes VP8 frames. The zero value is ready to use, and reusing one
 // across frames reuses its buffers.
 type Decoder struct {
+	mbPixels
 	hdr    FrameHeader
 	seg    segmentHeader
 	filter filterHeader
@@ -84,7 +85,6 @@ type Decoder struct {
 	parts    [maxPartitions]boolDec
 	br       boolDec
 
-	mbW, mbH       int
 	width, height  int
 	allocW, allocH int
 	ready          bool
@@ -127,11 +127,9 @@ type Decoder struct {
 	uvProbs [3]uint8
 	saved   entropy
 
-	mb         mbData
-	mbCtx      []mbCtx
-	intraT     []uint8
-	intraL     [4]uint8
-	topSamples []topSample
+	mbCtx  []mbCtx
+	intraT []uint8
+	intraL [4]uint8
 
 	waitRefs  bool
 	prevParse *progress
@@ -139,9 +137,7 @@ type Decoder struct {
 	extended  int
 
 	pipe  *pipeline
-	yuv   [yuvSize]uint8
 	mcTmp [mcScratch]byte
-	pic   Picture
 }
 
 // Release drops the decoder's reference to the frame it was given, so that a

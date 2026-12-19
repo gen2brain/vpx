@@ -1,7 +1,9 @@
 package vp8
 
 import (
+	"bytes"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -101,10 +103,16 @@ func TestQuantizeKernelMatchesScalar(t *testing.T) {
 		}
 
 		inB = inA
+		fast := inA
 		first := r.IntN(2)
 
 		wantN := quantizeBlockGo(inA[:], outA[:], &m, first)
 		gotN := quantizeBlock(inB[:], outB[:], &m, first)
+		var outFast [16]int16
+		fastN := quantizeBlockFast(fast[:], outFast[:], &m, first)
+		if fastN != wantN || fast != inA || !slices.Equal(outFast[first:], outA[first:]) {
+			t.Fatalf("iter %d: fused quantization and zigzag differ from scalar", iter)
+		}
 
 		if wantN != gotN || inA != inB {
 			t.Fatalf("iter %d: n = %d, want %d; in = %v, want %v", iter, gotN, wantN, inB, inA)
@@ -115,5 +123,28 @@ func TestQuantizeKernelMatchesScalar(t *testing.T) {
 				t.Fatalf("iter %d: out[%d] = %d, want %d", iter, n, outB[n], outA[n])
 			}
 		}
+	}
+}
+
+func TestReplayTokenRows(t *testing.T) {
+	rng := rand.New(rand.NewPCG(59, 60))
+	var probs [2048]uint8
+	for i := range probs {
+		probs[i] = uint8(rng.Uint32())
+	}
+	var want, got boolEnc
+	want.init(nil)
+	got.init(nil)
+	for _, n := range []int{0, 1, 31, 32, 33, 512, 32769} {
+		row := make([]uint16, n)
+		for i := range row {
+			key, bit := rng.IntN(numSlots+256), rng.IntN(2)
+			want.putBit(bit, probs[key])
+			row[i] = uint16(key | bit<<11)
+		}
+		replayTokensFast(&got, row, &probs)
+	}
+	if !bytes.Equal(got.finish(), want.finish()) {
+		t.Fatal("token replay across row boundaries differs from the bit writer")
 	}
 }

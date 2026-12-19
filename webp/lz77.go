@@ -201,6 +201,12 @@ func (h *hashChain) fill(argb []uint32, xsize, quality int, lowEffort bool) {
 	h.offsetLength[0] = 0
 	h.offsetLength[size-1] = 0
 
+	fillChainMatches(argb, chain, xsize, window, iterMax, lowEffort)
+}
+
+func fillChainMatchesGo(argb, chain []uint32, xsize, window, iterMax int, lowEffort bool) {
+	size := len(argb)
+
 	for base := size - 2; base > 0; {
 		maxLen := copyLimit(size - 1 - base)
 		start := argb[base:]
@@ -261,7 +267,7 @@ func (h *hashChain) fill(argb []uint32, xsize, quality int, lowEffort bool) {
 		maxBase := base
 
 		for {
-			h.offsetLength[base] = uint32(bestDist)<<maxLengthBits | uint32(bestLen)
+			chain[base] = uint32(bestDist)<<maxLengthBits | uint32(bestLen)
 			base--
 
 			if bestDist == 0 || base == 0 {
@@ -476,12 +482,18 @@ const (
 )
 
 func backwardRefsCost(argb []uint32, xsize int, chain *hashChain, cacheBits uint,
-	m *costModel, cache *colorCache, cost []float64, dist []uint16, path []int, refs []ref,
+	m *costModel, cache *colorCache, cost []float64, dist []uint16, path []int, refs []ref, greenOnly bool,
 ) ([]ref, []int) {
 	n := len(argb)
+	cost = cost[:n]
+	dist = dist[:n]
+	argb = argb[:n]
+	ol := chain.offsetLength[:n]
+	lengths := m.lengths
 
-	for i := range cost[:n] {
-		cost[i] = math.Inf(1)
+	inf := math.Inf(1)
+	for i := range cost {
+		cost[i] = inf
 	}
 
 	useCache := cacheBits > 0
@@ -489,51 +501,106 @@ func backwardRefsCost(argb []uint32, xsize int, chain *hashChain, cacheBits uint
 		cache.init(cacheBits)
 	}
 
-	literal := func(i int, prev float64) {
-		v := argb[i]
-		c := prev
-
-		if key := cache.index(v); useCache && cache.data[key] == v {
-			c += m.cacheCost(key) * costFudge
-		} else {
-			if useCache {
-				cache.insert(v)
+	// Handle pixel 0.
+	{
+		v := argb[0]
+		if useCache {
+			key := cache.index(v)
+			if cache.data[key] == v {
+				cost[0] = m.cacheCost(key) * costFudge
+			} else {
+				cache.data[key] = v
+				cost[0] = m.literalCost(v) * costFudge
 			}
-
-			c += m.literalCost(v) * costFudge
+		} else if greenOnly {
+			cost[0] = m.literal[v>>8&0xff] * costFudge
+		} else {
+			cost[0] = m.literalCost(v) * costFudge
 		}
-
-		if c < cost[i] {
-			cost[i] = c
-			dist[i] = 1
-		}
+		dist[0] = 1
 	}
 
-	literal(0, 0)
+	// Copies starting one pixel apart reach the same destination for
+	// lengths l+1 and l. When the previous base cost was no higher, only
+	// a rise in the length cost can let the later copy win on the overlap.
+	var rises [costMaxSpan]int
+	nRises := 0
+	for l := 2; l < min(n, costMaxSpan); l++ {
+		if lengths[l] < lengths[l+1] {
+			rises[nRises] = l
+			nRises++
+		}
+	}
+	prevBase, prevSpan := inf, 0
+	maxPlaneDist := 7*xsize + 8
 
 	for i := 1; i < n; i++ {
 		prev := cost[i-1]
+		v := argb[i]
 
-		literal(i, prev)
+		var lc float64
+		if useCache {
+			key := cache.index(v)
+			if cache.data[key] == v {
+				lc = prev + m.cacheCost(key)*costFudge
+			} else {
+				cache.data[key] = v
+				lc = prev + m.literalCost(v)*costFudge
+			}
+		} else if greenOnly {
+			lc = prev + m.literal[v>>8&0xff]*costFudge
+		} else {
+			lc = prev + m.literalCost(v)*costFudge
+		}
 
-		length := chain.findLength(i)
+		if lc < cost[i] {
+			cost[i] = lc
+			dist[i] = 1
+		}
+
+		packed := ol[i]
+		length := int(packed & maxLength)
 		if length < minLength {
+			prevSpan = 0
 			continue
 		}
 
-		base := prev + m.distanceCost(distanceToPlaneCode(xsize, chain.findOffset(i)))
+		offset := int(packed >> maxLengthBits)
+		var planeCode int
+		if offset > maxPlaneDist {
+			planeCode = offset + codeToPlaneCodes
+		} else {
+			planeCode = distanceToPlaneCode(xsize, offset)
+		}
+
+		base := prev + m.distanceCost(planeCode)
 
 		span := min(length, costMaxSpan)
-
-		for k := 1; k < span; k++ {
-			if c := base + m.lengths[k+1]; c < cost[i+k] {
-				cost[i+k] = c
-				dist[i+k] = uint16(k + 1)
+		start := 2
+		if base >= prevBase && prevSpan >= 4 {
+			start = min(prevSpan, span+1)
+			for _, l := range rises[:nRises] {
+				if l >= start {
+					break
+				}
+				if c := base + lengths[l]; c < cost[i+l-1] {
+					cost[i+l-1] = c
+					dist[i+l-1] = uint16(l)
+				}
+			}
+		}
+		prevBase, prevSpan = base, span
+		cSlice := cost[i+start-1 : i+span]
+		dSlice := dist[i+start-1 : i+span]
+		for k, lcost := range lengths[start : span+1] {
+			if c := base + lcost; c < cSlice[k] {
+				cSlice[k] = c
+				dSlice[k] = uint16(k + start)
 			}
 		}
 
 		if length > span {
-			if c := base + m.lengths[length]; c < cost[i+length-1] {
+			if c := base + lengths[length]; c < cost[i+length-1] {
 				cost[i+length-1] = c
 				dist[i+length-1] = uint16(length)
 			}
@@ -557,7 +624,7 @@ func backwardRefsCost(argb []uint32, xsize int, chain *hashChain, cacheBits uint
 		if l == 1 {
 			refs = append(refs, literalRef(argb[i]))
 		} else {
-			refs = append(refs, copyRef(uint32(chain.findOffset(i)), l))
+			refs = append(refs, copyRef(ol[i]>>maxLengthBits, l))
 		}
 
 		i += l

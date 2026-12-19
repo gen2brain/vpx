@@ -45,9 +45,11 @@ func levelCost(p *[numProbas]uint8, ctx, level int) int {
 	return cost + probCost(p[2], 1) + largeValueCost(p, int32(level))
 }
 
-func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first, lambda int) int {
-	bands := &e.proba.bandsPtr[ty]
+func (e *mbEncoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first, lambda int) int {
+	return trellisQuantizeCosts(&e.frame.costs.ptr[ty], in, out, mtx, ctx0, first, lambda)
+}
 
+func trellisQuantizeCosts(bands *[17]*[numCtx]ctxCosts, in, out []int16, mtx *qmatrix, ctx0, first, lambda int) int {
 	var (
 		nodes [16][trellisDeltas]trellisNode
 		state [2][trellisDeltas]trellisState
@@ -70,14 +72,13 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 		last++
 	}
 
-	lastProba := bands[first][ctx0][0]
-
-	bestScore := int64(probCost(lastProba, 0)) * int64(lambda)
+	c0 := &bands[first][ctx0]
+	bestScore := int64(c0.eob) * int64(lambda)
 	bestLast, bestLevel, bestPrev := -1, 0, 0
 
 	entry := 0
 	if ctx0 == 0 {
-		entry = probCost(lastProba, 1)
+		entry = int(c0.notEob)
 	}
 
 	for m := range trellisDeltas {
@@ -101,6 +102,7 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 		levelMax := int32(min((scaled+1<<(qfix-1))>>qfix, maxLevel))
 
 		cur, prev = prev, cur
+		bandN := bands[n]
 
 		for m := range trellisDeltas {
 			level := level0 - trellisMinDelta + int32(m)
@@ -119,6 +121,12 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 
 			score := trellisDead
 			from := 0
+			var tail int
+			var cat uint8
+			if level > 1 {
+				cat = levelCat[level]
+				tail = int(levelTailCost[level])
+			}
 
 			for p := range trellisDeltas {
 				if state[prev][p].score >= trellisDead {
@@ -126,7 +134,18 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 				}
 
 				pctx := state[prev][p].ctx
-				cost := levelCost(&bands[n][pctx], pctx, int(level))
+				cc := &bandN[pctx]
+				cost := 0
+				if pctx > 0 {
+					cost = int(cc.notEob)
+				}
+				if level == 0 {
+					cost += int(cc.zero)
+				} else if level == 1 {
+					cost += int(cc.lvl[0])
+				} else {
+					cost += int(cc.lvl[cat]) + tail
+				}
 
 				if s := state[prev][p].score + int64(cost)*int64(lambda); s < score {
 					score, from = s, p
@@ -144,7 +163,7 @@ func (e *Encoder) trellisQuantize(in, out []int16, mtx *qmatrix, ty, ctx0, first
 
 			end := int64(0)
 			if n < 15 {
-				end = int64(probCost(bands[n+1][ctx][0], 0)) * int64(lambda)
+				end = int64(bands[n+1][ctx].eob) * int64(lambda)
 			}
 
 			if s := score + end; s < bestScore {

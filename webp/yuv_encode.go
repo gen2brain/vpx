@@ -31,33 +31,78 @@ func chromaSum(a, b, c, d uint32, shift uint, invAlpha uint32) int {
 	return (chromaGamma[i]*(512-f) + chromaGamma[i+1]*f + 64) >> 7
 }
 
+var jpegYTable, jpegCTable = func() ([256]byte, [256]byte) {
+	var yt, ct [256]byte
+	for i := range 256 {
+		yt[i] = byte(16 + (219*i+127)/255)
+		ct[i] = byte((128*255 + (i-128)*224 + 127) / 255)
+	}
+	return yt, ct
+}()
+
 // The lossy encoder samples chroma once per 2x2 block, weighting partial
 // transparency by coverage. The lossless decoder's MODE_YUVA conversion
 // uses a different rounding convention and stays in argbToYUVA.
 func downsampleARGB(px []uint32, dst *image.YCbCr) {
 	w, h := dst.Rect.Dx(), dst.Rect.Dy()
+	lin := &chromaLinear
+	gam := &chromaGamma
+
 	for y := 0; y < h; y += 2 {
 		top := px[y*w : (y+1)*w]
 		bottom := top
-		argbRowToY(top, dst.Y[y*dst.YStride:])
+		argbRowToYFast(top, dst.Y[y*dst.YStride:])
 		if y+1 < h {
 			bottom = px[(y+1)*w : (y+2)*w]
-			argbRowToY(bottom, dst.Y[(y+1)*dst.YStride:])
+			argbRowToYFast(bottom, dst.Y[(y+1)*dst.YStride:])
 		}
-		for x := 0; x < w; x += 2 {
-			right := min(x+1, w-1)
-			a, b, c, d := top[x], top[right], bottom[x], bottom[right]
-			alpha := (a >> 24) + (b >> 24) + (c >> 24) + (d >> 24)
+		cbRow := dst.Cb[(y/2)*dst.CStride:]
+		crRow := dst.Cr[(y/2)*dst.CStride:]
+
+		pairEnd := w &^ 1
+		for x := 0; x < pairEnd; x += 2 {
+			a, b, c, d := top[x], top[x+1], bottom[x], bottom[x+1]
+			var r, g, bl int
+			if (a & b & c & d) >= argbBlack {
+				sr := lin[byte(a>>16)] + lin[byte(b>>16)] + lin[byte(c>>16)] + lin[byte(d>>16)]
+				sg := lin[byte(a>>8)] + lin[byte(b>>8)] + lin[byte(c>>8)] + lin[byte(d>>8)]
+				sb := lin[byte(a)] + lin[byte(b)] + lin[byte(c)] + lin[byte(d)]
+
+				ir, fr := sr>>9, int(sr&511)
+				ig, fg := sg>>9, int(sg&511)
+				ib, fb := sb>>9, int(sb&511)
+				r = (gam[ir]*(512-fr) + gam[ir+1]*fr + 64) >> 7
+				g = (gam[ig]*(512-fg) + gam[ig+1]*fg + 64) >> 7
+				bl = (gam[ib]*(512-fb) + gam[ib+1]*fb + 64) >> 7
+			} else {
+				alpha := (a >> 24) + (b >> 24) + (c >> 24) + (d >> 24)
+				var inv uint32
+				if alpha != 0 {
+					inv = (1 << 19) / alpha
+				}
+				r = chromaSum(a, b, c, d, 16, inv)
+				g = chromaSum(a, b, c, d, 8, inv)
+				bl = chromaSum(a, b, c, d, 0, inv)
+			}
+			idx := x >> 1
+			cbRow[idx] = rgbToU(r, g, bl, yuvHalf<<2)
+			crRow[idx] = rgbToV(r, g, bl, yuvHalf<<2)
+		}
+
+		if w&1 != 0 {
+			x := pairEnd
+			a, c := top[x], bottom[x]
+			alpha := (a>>24)*2 + (c>>24)*2
 			var inv uint32
 			if alpha != 0 && alpha != 4*255 {
 				inv = (1 << 19) / alpha
 			}
-			r := chromaSum(a, b, c, d, 16, inv)
-			g := chromaSum(a, b, c, d, 8, inv)
-			bl := chromaSum(a, b, c, d, 0, inv)
-			i := (y/2)*dst.CStride + x/2
-			dst.Cb[i] = rgbToU(r, g, bl, yuvHalf<<2)
-			dst.Cr[i] = rgbToV(r, g, bl, yuvHalf<<2)
+			r := chromaSum(a, a, c, c, 16, inv)
+			g := chromaSum(a, a, c, c, 8, inv)
+			bl := chromaSum(a, a, c, c, 0, inv)
+			idx := x >> 1
+			cbRow[idx] = rgbToU(r, g, bl, yuvHalf<<2)
+			crRow[idx] = rgbToV(r, g, bl, yuvHalf<<2)
 		}
 	}
 }
@@ -65,21 +110,27 @@ func downsampleARGB(px []uint32, dst *image.YCbCr) {
 // Go's JPEG decoder supplies full-range YCbCr. VP8 uses studio range.
 // Convert aligned 4:2:0 planes directly, without an RGB round trip.
 func jpegToYUV(src, dst *image.YCbCr) {
-	// Scale around neutral 128, rounding signed excursions symmetrically.
-	chroma := func(v byte) byte {
-		return byte((128*255 + (int(v)-128)*224 + 127) / 255)
-	}
 	w, h := dst.Rect.Dx(), dst.Rect.Dy()
+	yt := &jpegYTable
+	ct := &jpegCTable
+
 	for y := range h {
-		for x := range w {
-			dst.Y[y*dst.YStride+x] = byte(16 + (219*int(src.Y[y*src.YStride+x])+127)/255)
+		srow := src.Y[y*src.YStride : y*src.YStride+w]
+		drow := dst.Y[y*dst.YStride : y*dst.YStride+w]
+		for x, v := range srow {
+			drow[x] = yt[v]
 		}
 	}
+
+	cw := (w + 1) / 2
 	for y := range (h + 1) / 2 {
-		for x := range (w + 1) / 2 {
-			i, j := y*src.CStride+x, y*dst.CStride+x
-			dst.Cb[j] = chroma(src.Cb[i])
-			dst.Cr[j] = chroma(src.Cr[i])
+		scb := src.Cb[y*src.CStride : y*src.CStride+cw]
+		scr := src.Cr[y*src.CStride : y*src.CStride+cw]
+		dcb := dst.Cb[y*dst.CStride : y*dst.CStride+cw]
+		dcr := dst.Cr[y*dst.CStride : y*dst.CStride+cw]
+		for x := range cw {
+			dcb[x] = ct[scb[x]]
+			dcr[x] = ct[scr[x]]
 		}
 	}
 }

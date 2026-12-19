@@ -256,7 +256,10 @@ func (e *Encoder) pickInter(mbX, mbY int, m *mbData, lv *mbLevels) int {
 
 		// Similar luma predictions can point at very different colors.
 		// Use chroma to rank vectors, keeping the intra comparison luma-only.
-		luma := e.lumaScore(m, lv, c.rate)
+		luma := e.lumaScore(m, lv, c.rate, score)
+		if luma >= score {
+			continue
+		}
 		uv := sse(e.sc[:], e.rec.yuv[:], uOff, 8) + sse(e.sc[:], e.rec.yuv[:], vOff, 8)
 		if s := luma + 16*uv; s < score {
 			out, score, bestLuma = c, s, luma

@@ -1,9 +1,11 @@
 package webp
 
 import (
+	"encoding/binary"
 	"image"
 	"image/color"
 	"io"
+	"runtime"
 	"sync"
 
 	"github.com/gen2brain/vpx/vp8"
@@ -50,14 +52,11 @@ func (e *encoder) toARGB(m image.Image) []uint32 {
 
 	switch src := m.(type) {
 	case *image.NRGBA:
+		w := b.Dx()
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			row := src.Pix[src.PixOffset(b.Min.X, y):]
-
-			for x := range b.Dx() {
-				p := row[4*x : 4*x+4 : 4*x+4]
-				px[i] = uint32(p[3])<<24 | uint32(p[0])<<16 | uint32(p[1])<<8 | uint32(p[2])
-				i++
-			}
+			nrgbaRowToARGB(px[i:i+w], row, w)
+			i += w
 		}
 	case *image.RGBA:
 		for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -110,11 +109,12 @@ type span struct {
 }
 
 type encoder struct {
-	lossless losslessEncoder
-	lossy    vp8.Encoder
-	argb     []uint32
-	alpha    []uint32
-	yuv      *image.YCbCr
+	lossless  losslessEncoder
+	lossy     vp8.Encoder
+	argb      []uint32
+	alpha     []uint32
+	yuv       *image.YCbCr
+	alphaDone chan []byte
 
 	pic    vp8.Picture
 	chunks [2]chunkOut
@@ -213,36 +213,98 @@ func (e *encoder) yuvPlanes(m image.Image) (*vp8.Picture, []byte, int) {
 }
 
 func (e *encoder) alphaFromARGB(px []uint32) bool {
-	e.alpha = grow(e.alpha, len(px))
-
+	n := len(px)
+	i := 0
 	opaque := true
 
-	for i, v := range px {
-		a := v >> 24
-		opaque = opaque && a == 0xff
-
-		e.alpha[i] = argbBlack | a<<8
+	for ; i+3 < n; i += 4 {
+		if (px[i] & px[i+1] & px[i+2] & px[i+3]) < argbBlack {
+			opaque = false
+			break
+		}
 	}
 
-	return !opaque
+	if opaque {
+		for ; i < n; i++ {
+			if px[i] < argbBlack {
+				opaque = false
+				break
+			}
+		}
+	}
+
+	if opaque {
+		return false
+	}
+
+	e.alpha = grow(e.alpha, n)
+	dst := e.alpha
+
+	for j, v := range px {
+		dst[j] = argbBlack | (v>>24)<<8
+	}
+
+	return true
 }
 
 func (e *encoder) alphaFromPlane(a []byte, stride, width, height int) bool {
-	e.alpha = grow(e.alpha, width*height)
-
 	opaque := true
+
+	for y := range height {
+		row := a[y*stride : y*stride+width]
+		x := 0
+		for ; x+7 < width; x += 8 {
+			if binary.LittleEndian.Uint64(row[x:]) != ^uint64(0) {
+				opaque = false
+				break
+			}
+		}
+		if opaque {
+			for ; x < width; x++ {
+				if row[x] != 0xff {
+					opaque = false
+					break
+				}
+			}
+		}
+		if !opaque {
+			break
+		}
+	}
+
+	if opaque {
+		return false
+	}
+
+	e.alpha = grow(e.alpha, width*height)
 
 	for y := range height {
 		row := a[y*stride : y*stride+width]
 		dst := e.alpha[y*width : y*width+width]
 
 		for x, v := range row {
-			opaque = opaque && v == 0xff
 			dst[x] = argbBlack | uint32(v)<<8
 		}
 	}
 
-	return !opaque
+	return true
+}
+
+// Split one frame's goroutine budget between VP8 and the alpha stream.
+// Resolve the default first so reserving a worker never passes zero to VP8.
+func frameWorkers(o EncodeOptions, pixels int, transparent bool) (int, bool) {
+	n := o.Threads
+	if n == 0 {
+		n = runtime.GOMAXPROCS(0)
+	}
+	if n > 1 && transparent && (pixels >= 65536 || o.Method >= 3 && pixels >= 16384) {
+		return n - 1, true
+	}
+	return max(1, n), false
+}
+
+func runAlphaEncode(e *encoder, width, height int, o EncodeOptions) {
+	e.alphaDone <- e.lossless.encodeAlpha(e.alpha, width, height, o)
 }
 
 func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error) {
@@ -278,11 +340,23 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 		transparent = e.alphaFromPlane(alpha, stride, width, height)
 	}
 
+	var alphaPayload []byte
+	workers, parallelAlpha := frameWorkers(o, width*height, transparent)
+	if parallelAlpha {
+		if e.alphaDone == nil {
+			e.alphaDone = make(chan []byte, 1)
+		}
+		go runAlphaEncode(e, width, height, o)
+	}
+
 	data, err := e.lossy.Encode(pic, vp8.EncodeOptions{
 		Quality: o.Quality,
 		Method:  o.Method,
-		Threads: o.Threads,
+		Threads: workers,
 	})
+	if parallelAlpha {
+		alphaPayload = <-e.alphaDone
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +367,11 @@ func (e *encoder) frameChunks(m image.Image, o EncodeOptions) ([]chunkOut, error
 		return e.chunks[:1], nil
 	}
 
-	e.chunks[0] = chunkOut{id: fccALPH, payload: e.lossless.encodeAlpha(e.alpha, width, height, o)}
+	if !parallelAlpha {
+		alphaPayload = e.lossless.encodeAlpha(e.alpha, width, height, o)
+	}
+
+	e.chunks[0] = chunkOut{id: fccALPH, payload: alphaPayload}
 	e.chunks[1] = chunkOut{id: fccVP8, payload: data}
 
 	return e.chunks[:2], nil

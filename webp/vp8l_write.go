@@ -3,11 +3,12 @@ package webp
 import "math/bits"
 
 type histogram struct {
-	literal []uint32
-	red     [numLiteralCodes]uint32
-	blue    [numLiteralCodes]uint32
-	alpha   [numLiteralCodes]uint32
-	dist    [numDistanceCodes]uint32
+	literal  []uint32
+	red      [numLiteralCodes]uint32
+	blue     [numLiteralCodes]uint32
+	alpha    [numLiteralCodes]uint32
+	dist     [numDistanceCodes]uint32
+	litCount uint32
 }
 
 func (h *histogram) reset(cacheBits uint) {
@@ -22,11 +23,30 @@ func (h *histogram) reset(cacheBits uint) {
 	}
 
 	h.literal = h.literal[:n]
+	h.litCount = 0
 
 	clear(h.literal)
 	clear(h.red[:])
 	clear(h.blue[:])
 	clear(h.alpha[:])
+	clear(h.dist[:])
+}
+
+func (h *histogram) resetGreen(cacheBits uint) {
+	n := numLiteralCodes + numLengthCodes
+
+	if cacheBits > 0 {
+		n += 1 << cacheBits
+	}
+
+	if cap(h.literal) < n {
+		h.literal = make([]uint32, n)
+	}
+
+	h.literal = h.literal[:n]
+	h.litCount = 0
+
+	clear(h.literal)
 	clear(h.dist[:])
 }
 
@@ -46,6 +66,10 @@ func prefixEncode(v int) (code int, nbits uint, extra uint32) {
 }
 
 func distanceToPlaneCode(xsize, dist int) int {
+	if dist > 7*xsize+8 {
+		return dist + codeToPlaneCodes
+	}
+
 	y := dist / xsize
 	x := dist - y*xsize
 
@@ -107,6 +131,7 @@ type losslessEncoder struct {
 	meta       []uint32
 	cross      []uint32
 	snap       []byte
+	metaSnap   []byte
 	model      costModel
 	cost       []float64
 	dpLen      []uint16
@@ -116,6 +141,7 @@ type losslessEncoder struct {
 
 	method     int
 	palettized bool
+	greenOnly  bool
 }
 
 func (e *losslessEncoder) release() {
@@ -252,23 +278,27 @@ func (e *losslessEncoder) refsCost(refs []ref, xsize int) int {
 	return e.codeCost() + refsExtraBits(refs, xsize)
 }
 
-func (e *losslessEncoder) bestRefs(argb []uint32, xsize, quality int, lowEffort bool) []ref {
+func (e *losslessEncoder) bestRefs(argb []uint32, xsize, quality int, lowEffort, greenOnly bool) ([]ref, uint, bool) {
 	e.chain.fill(argb, xsize, quality, lowEffort)
 
 	e.refs = backwardRefsLz77(argb, &e.chain, e.refs)
 
 	if lowEffort {
-		return e.refs
+		return e.refs, 0, false
 	}
 
 	e.alt = backwardRefsRle(argb, xsize, e.alt)
+	if len(e.refs) == len(argb) && len(e.alt) == len(argb) {
+		// Both parsers produced the same literal-only stream.
+		return e.refs, 0, false
+	}
 
 	if e.refsCost(e.alt, xsize) < e.refsCost(e.refs, xsize) {
 		e.refs, e.alt = e.alt, e.refs
 	}
 
 	if !e.optimal {
-		return e.refs
+		return e.refs, 0, false
 	}
 
 	cacheBits := e.bestCacheBits(argb, e.refs)
@@ -281,13 +311,15 @@ func (e *losslessEncoder) bestRefs(argb []uint32, xsize, quality int, lowEffort 
 	e.dpLen = grow(e.dpLen, len(argb))
 
 	e.alt, e.path = backwardRefsCost(argb, xsize, &e.chain, cacheBits,
-		&e.model, &e.cache, e.cost, e.dpLen, e.path, e.alt)
+		&e.model, &e.cache, e.cost, e.dpLen, e.path, e.alt, greenOnly)
 
 	if e.refsCost(e.alt, xsize) < e.refsCost(e.refs, xsize) {
 		e.refs, e.alt = e.alt, e.refs
+
+		return e.refs, 0, false
 	}
 
-	return e.refs
+	return e.refs, cacheBits, true
 }
 
 func (e *losslessEncoder) cacheCost(argb []uint32, refs []ref, cacheBits uint) float64 {
@@ -344,6 +376,8 @@ func (e *losslessEncoder) bestCacheBits(argb []uint32, refs []ref) uint {
 	best := uint(0)
 	bestCost := e.cacheCost(argb, refs, 0)
 
+	// Even single-channel palette indices can share cache symbols across
+	// runs of different colors. Evaluate those hits just as for ARGB.
 	for bits := uint(1); bits <= maxCacheBits; bits++ {
 		if cost := e.cacheCost(argb, refs, bits); cost < bestCost {
 			bestCost = cost
@@ -354,13 +388,19 @@ func (e *losslessEncoder) bestCacheBits(argb []uint32, refs []ref) uint {
 	return best
 }
 
-func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quality int, lowEffort, top bool) {
-	refs := e.bestRefs(argb, xsize, quality, lowEffort)
+func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quality int, lowEffort, top, greenOnly bool) {
+	refs, knownCache, hasCache := e.bestRefs(argb, xsize, quality, lowEffort, greenOnly)
 
 	cacheBits := uint(0)
 
 	if top && !lowEffort {
-		if cacheBits = e.bestCacheBits(argb, refs); cacheBits > 0 {
+		if hasCache {
+			cacheBits = knownCache
+		} else {
+			cacheBits = e.bestCacheBits(argb, refs)
+		}
+
+		if cacheBits > 0 {
 			e.cache.init(cacheBits)
 			applyCache(refs, argb, &e.cache)
 		}
@@ -376,7 +416,7 @@ func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quali
 	if top && !lowEffort {
 		ysize := (len(argb) + xsize - 1) / xsize
 
-		if bits, mw, groups := e.metaGroups(refs, xsize, ysize, cacheBits); groups > 1 {
+		if bits, mw, groups := e.metaGroups(refs, xsize, ysize, cacheBits, greenOnly); groups > 1 {
 			e.topRefs = append(e.topRefs[:0], refs...)
 
 			mh := subSampleSize(ysize, int(bits))
@@ -384,6 +424,8 @@ func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quali
 			mark := w.mark()
 			e.writeGroups(w, xsize, mw, mh, bits, groups, cacheBits, quality)
 			meta := w.count(mark)
+			metaSnap := w.snapshot(mark, e.metaSnap)
+			e.metaSnap = metaSnap.buf
 
 			w.restore(mark)
 			e.writeSingle(w, e.topRefs, xsize, cacheBits, true)
@@ -391,7 +433,7 @@ func (e *losslessEncoder) encodeImage(w *lbitWriter, argb []uint32, xsize, quali
 
 			if meta < single {
 				w.restore(mark)
-				e.writeGroups(w, xsize, mw, mh, bits, groups, cacheBits, quality)
+				w.splice(mark, metaSnap)
 			}
 
 			return
@@ -417,7 +459,7 @@ func (e *losslessEncoder) writeGroups(w *lbitWriter, xsize, mw, mh int, bits uin
 	w.write(1, 1)
 	w.write(uint32(bits-2), 3)
 
-	e.encodeImage(w, e.metaImage(mw*mh), mw, quality, false, false)
+	e.encodeImage(w, e.metaImage(mw*mh), mw, quality, false, false, true)
 
 	e.storeGroupCodes(w, groups, cacheBits)
 	e.storeMetaImage(w, e.topRefs, xsize, mw, bits)
@@ -450,6 +492,7 @@ func (e *losslessEncoder) encode(argb []uint32, width, height int, o EncodeOptio
 	w.write(b2u(hasAlpha(argb)), 1)
 	w.write(vp8lVersion, 3)
 
+	e.greenOnly = false
 	e.encodeStream(&w, argb, width, height, o)
 
 	e.out = w.flush()
@@ -464,24 +507,30 @@ func (e *losslessEncoder) encodeAlpha(argb []uint32, width, height int, o Encode
 
 	w.write(alphaLossless, 8)
 	mark := w.mark()
+	e.greenOnly = true
 	e.encodeStream(&w, argb, width, height, o)
 
 	// Alpha always fits a palette, but above 16 levels the indices no
 	// longer pack multiple pixels per byte. Try spatial prediction too.
 	if o.Method >= 4 && e.palettized && len(e.palette) > 16 {
-		palette := w.snapshot(mark, e.snap)
-		e.snap = palette.buf
-		w.restore(mark)
+		// Keep both writers until the winner is known. Swapping buffers
+		// avoids copying the palette stream to a snapshot and back.
+		palette := w
+		w.init(e.snap)
+		w.write(alphaLossless, 8)
 		e.palettized = false
-		e.encodePredictor(&w, argb, width, height, o)
+		e.encodePredictor(&w, argb, width, height, o, true)
 		w.write(0, 1)
-		e.encodeImage(&w, argb, width, o.Quality, false, true)
-		if w.count(mark) >= palette.count(mark) {
-			w.restore(mark)
-			w.splice(mark, palette)
+		if w.count(mark) < palette.count(mark) {
+			e.encodeImage(&w, argb, width, o.Quality, false, true, true)
 		}
+		if w.count(mark) >= palette.count(mark) {
+			w, palette = palette, w
+		}
+		e.snap = palette.buf
 	}
 
+	e.greenOnly = false
 	e.out = w.flush()
 
 	return e.out
@@ -497,6 +546,7 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 
 	palette, usePalette := e.pmap.build(argb, e.palette)
 	e.palette = palette
+	greenOnly := e.greenOnly
 
 	if usePalette {
 		e.palettized = true
@@ -507,7 +557,7 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 		w.write(uint32(len(palette)-1), 8)
 
 		e.deltas = grow(e.deltas, len(palette))
-		e.encodeImage(w, paletteDeltas(palette, e.deltas), len(palette), o.Quality, lowEffort, false)
+		e.encodeImage(w, paletteDeltas(palette, e.deltas), len(palette), o.Quality, lowEffort, false, false)
 
 		xsize = subSampleSize(width, bits)
 		e.packed = grow(e.packed, xsize*height)
@@ -515,14 +565,15 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 		e.pmap.mapToPalette(argb, e.packed, width, height, bits)
 
 		argb = e.packed
+		greenOnly = true
 	} else {
 		putTransform(w, subtractGreenTransform)
 
 		subtractGreenForward(argb)
 
-		bits := e.encodePredictor(w, argb, width, height, o)
+		bits := e.encodePredictor(w, argb, width, height, o, greenOnly)
 
-		if o.Method >= 6 && !redBlueAlwaysZero(argb) {
+		if o.Method >= 6 && !greenOnly && !redBlueAlwaysZero(argb) {
 			tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
 			e.crossColorPass(w, argb, width, height, bits, tw, th, xsize, o)
 
@@ -532,10 +583,10 @@ func (e *losslessEncoder) encodeStream(w *lbitWriter, argb []uint32, width, heig
 
 	w.write(0, 1)
 
-	e.encodeImage(w, argb, xsize, o.Quality, lowEffort, true)
+	e.encodeImage(w, argb, xsize, o.Quality, lowEffort, true, greenOnly)
 }
 
-func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions) int {
+func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, height int, o EncodeOptions, greenOnly bool) int {
 	lowEffort := o.Method == 0
 	bits := transformBits(o.Method)
 	tw, th := subSampleSize(width, bits), subSampleSize(height, bits)
@@ -546,8 +597,8 @@ func (e *losslessEncoder) encodePredictor(w *lbitWriter, argb []uint32, width, h
 	e.modes = grow(e.modes, tw*th)
 	e.rows = grow(e.rows, 2*(width+1))
 
-	residualImage(argb, width, height, bits, lowEffort, o.Exact, e.modes, e.rows)
-	e.encodeImage(w, e.modes, tw, o.Quality, lowEffort, false)
+	residualImageMode(argb, width, height, bits, lowEffort, o.Exact, greenOnly, e.modes, e.rows)
+	e.encodeImage(w, e.modes, tw, o.Quality, lowEffort, false, true)
 
 	return bits
 }
@@ -556,7 +607,7 @@ func (e *losslessEncoder) crossColorPass(w *lbitWriter, argb []uint32, width, he
 	mark := w.mark()
 
 	w.write(0, 1)
-	e.encodeImage(w, argb, xsize, o.Quality, false, true)
+	e.encodeImage(w, argb, xsize, o.Quality, false, true, false)
 
 	plain := w.snapshot(mark, e.snap)
 	e.snap = plain.buf
@@ -569,10 +620,10 @@ func (e *losslessEncoder) crossColorPass(w *lbitWriter, argb []uint32, width, he
 	w.write(uint32(bits-2), 3)
 
 	crossColorImage(argb, width, height, bits, e.cross)
-	e.encodeImage(w, e.cross, tw, o.Quality, false, false)
+	e.encodeImage(w, e.cross, tw, o.Quality, false, false, false)
 
 	w.write(0, 1)
-	e.encodeImage(w, argb, xsize, o.Quality, false, true)
+	e.encodeImage(w, argb, xsize, o.Quality, false, true, false)
 
 	if w.count(mark) > plain.count(mark) {
 		w.restore(mark)
